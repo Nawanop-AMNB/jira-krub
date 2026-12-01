@@ -37,7 +37,7 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
     y = field(frame, hits, inner, y, user_label, &m.user, (m.focus == Focus::User, ed), Focus::User, false, user_placeholder, m.user_err.as_deref());
     let (token_label, token_hint) = match (server, m.uses_pat()) {
         (false, _) => ("API token", TOKEN_URL),
-        (true, true) => ("PAT", "personal access token: Jira → Profile → Personal Access Tokens"),
+        (true, true) => ("PAT", "make one in Jira → Profile → Personal Access Tokens"),
         (true, false) => ("Password", "or leave Username empty and paste a personal access token"),
     };
     let token_placeholder = if m.token_kept { "•••••••••••••••• (kept, type to replace)" } else if server && !m.uses_pat() { "password" } else { "paste token" };

@@ -129,3 +129,4 @@ fn server_with_no_username_is_a_pat_and_saves_without_one() {
     let text = std::fs::read_to_string(h.app.deps.config_store.location()).unwrap();
     assert!(text.contains("deployment = \"server\""), "{text}");
 }
+
