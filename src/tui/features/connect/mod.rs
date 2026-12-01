@@ -1,9 +1,12 @@
-//! Connect screen: site, email, token, test, save. First run, 401, or from Settings.
+//! Connect screen: site, Cloud / Server kind, email or username, token, test,
+//! save. First run, 401, or from Settings.
 
 mod model;
 mod update;
 mod view;
 
 pub use model::{Action, Model};
+#[cfg(test)]
+pub use model::{Focus, Login, TestState};
 pub use update::{keys, on_tested, update};
 pub use view::view;

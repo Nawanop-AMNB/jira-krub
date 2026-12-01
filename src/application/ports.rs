@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct Me {
+    /// The id worklog authors are matched on: Cloud `accountId`, Server / DC
+    /// user `key` (or `name` on servers that have no key).
     pub account_id: String,
     pub display_name: String,
 }
@@ -47,7 +49,7 @@ pub struct IssueWithWorklogs {
 /// How many worklogs Jira embeds per issue in a search response.
 pub const EMBED_LIMIT: u64 = 20;
 
-/// Jira Cloud as the app needs it. Blocking; callers run it off the UI thread.
+/// Jira (Cloud or Server / Data Center) as the app needs it. Blocking; callers run it off the UI thread.
 pub trait JiraGateway: Send + Sync {
     fn myself(&self) -> Result<Me>;
     fn search_issues(&self, jql: &str, max: usize) -> Result<Vec<Issue>>;

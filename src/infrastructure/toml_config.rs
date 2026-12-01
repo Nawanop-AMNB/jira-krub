@@ -1,6 +1,6 @@
 use crate::application::config::{GlobalSettings, Holiday, YearSettings};
 use crate::application::{Config, ConfigStore, Credentials};
-use crate::domain::{SiteUrl, StartTime, duration};
+use crate::domain::{Deployment, SiteUrl, StartTime, duration};
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -9,20 +9,26 @@ use std::path::PathBuf;
 
 // ---- file shape -----------------------------------------------------------
 //
-// [connection]  base_url, email, api_token
+// [connection]  base_url, deployment ("cloud" | "server"), email (Cloud) or
+//               username (Server / DC; absent = api_token is a PAT), api_token
 // [global]      hours_per_day, workdays, default_start_time, quick_stage,
 //               lookback_weeks, auto_watch, jql
 // [year.2026]   hours_per_day, holidays = [{ date, name }]
 //
 // Pre-0.2 files had base_url / email / api_token / hours_per_day / jql /
-// default_start_time at the top level; those still load.
+// default_start_time at the top level; those still load. Pre-0.6 files have
+// no `deployment`: it is inferred from the host (`*.atlassian.net` = Cloud).
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ConnectionFile {
     #[serde(default)]
     base_url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deployment: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     email: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    username: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_token: Option<String>,
 }
@@ -125,13 +131,17 @@ impl ConfigStore for TomlConfigStore {
         // connection: new section, else legacy top-level
         let conn = f.connection.unwrap_or_default();
         let base_url = if conn.base_url.is_empty() { f.base_url.clone().unwrap_or_default() } else { conn.base_url };
-        let email = if conn.email.is_empty() { f.email.clone().unwrap_or_default() } else { conn.email };
+        let username = [conn.username, conn.email, f.email.clone().unwrap_or_default()].into_iter().find(|u| !u.trim().is_empty()).unwrap_or_default();
         let file_token = conn.api_token.or(f.api_token);
         let token = std::env::var("JIRA_API_TOKEN").ok().filter(|t| !t.is_empty()).or(file_token);
         let Some(api_token) = token.filter(|t| !t.is_empty()) else {
             return Ok(None); // no token → needs the Connect screen
         };
         let site = SiteUrl::parse(&base_url)?;
+        let deployment = match conn.deployment.as_deref() {
+            Some(d) => Deployment::parse(d).with_context(|| format!("deployment '{d}': expected \"cloud\" or \"server\""))?,
+            None => site.likely_deployment(),
+        };
 
         let g = f.global.unwrap_or_default();
         let defaults = GlobalSettings::default();
@@ -164,7 +174,7 @@ impl ConfigStore for TomlConfigStore {
         }
 
         Ok(Some(Config {
-            credentials: Credentials { site, email, api_token },
+            credentials: Credentials { site, deployment, username, api_token },
             global,
             years,
             jql: g.jql.or(f.jql).filter(|j| !j.trim().is_empty()),
@@ -175,7 +185,10 @@ impl ConfigStore for TomlConfigStore {
         let f = ConfigFile {
             connection: Some(ConnectionFile {
                 base_url: c.credentials.site.as_str().to_string(),
-                email: c.credentials.email.clone(),
+                deployment: Some(c.credentials.deployment.as_str().to_string()),
+                // Cloud keeps the `email` key so an older build can still read it.
+                email: if c.credentials.deployment == Deployment::Cloud { c.credentials.username.clone() } else { String::new() },
+                username: if c.credentials.deployment == Deployment::Server { c.credentials.username.clone() } else { String::new() },
                 api_token: Some(c.credentials.api_token.clone()),
             }),
             global: Some(GlobalFile {

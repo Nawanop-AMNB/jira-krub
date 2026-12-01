@@ -21,6 +21,8 @@ struct Seen {
     /// Path plus query string, exactly as sent.
     target: String,
     body: String,
+    /// The `Authorization` header, verbatim.
+    auth: String,
 }
 
 impl Seen {
@@ -88,6 +90,7 @@ fn fake_jira(bodies: Vec<serde_json::Value>) -> (String, Arc<Mutex<Vec<Seen>>>) 
             let method = parts.next().unwrap_or("").to_string();
             let target = parts.next().unwrap_or("").to_string();
             let mut length = 0usize;
+            let mut auth = String::new();
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
@@ -98,12 +101,17 @@ fn fake_jira(bodies: Vec<serde_json::Value>) -> (String, Arc<Mutex<Vec<Seen>>>) 
                 {
                     length = v.trim().parse().unwrap_or(0);
                 }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("authorization")
+                {
+                    auth = v.trim().to_string();
+                }
             }
             let mut buf = vec![0u8; length];
             if length > 0 {
                 let _ = reader.read_exact(&mut buf);
             }
-            log.lock().unwrap().push(Seen { method, target, body: String::from_utf8_lossy(&buf).to_string() });
+            log.lock().unwrap().push(Seen { method, target, body: String::from_utf8_lossy(&buf).to_string(), auth });
             let payload = body.to_string();
             let _ = write!(
                 stream,
@@ -119,7 +127,8 @@ fn fake_jira(bodies: Vec<serde_json::Value>) -> (String, Arc<Mutex<Vec<Seen>>>) 
 fn gateway(base: &str) -> HttpJiraGateway {
     HttpJiraGateway::new(&Credentials {
         site: SiteUrl::parse(base).expect("loopback http is allowed"),
-        email: "me@example.com".into(),
+        deployment: crate::domain::Deployment::Cloud,
+        username: "me@example.com".into(),
         api_token: "tok".into(),
     })
     .unwrap()
@@ -384,4 +393,148 @@ fn the_embedded_search_page_keeps_only_my_worklogs() {
     assert_eq!(out[0].total, 2, "the total counts everyone, so the page can be known incomplete");
     let ids: Vec<&str> = out[0].my_worklogs.iter().map(|w| w.id.as_str()).collect();
     assert_eq!(ids, vec!["mine"], "someone else logging on my ticket must not fill my day");
+}
+
+// ---- Server / Data Center ---------------------------------------------------
+
+fn server_gateway(base: &str, username: &str) -> HttpJiraGateway {
+    HttpJiraGateway::new(&Credentials {
+        site: SiteUrl::parse(base).expect("loopback http is allowed"),
+        deployment: crate::domain::Deployment::Server,
+        username: username.into(),
+        api_token: "pat-or-password".into(),
+    })
+    .unwrap()
+}
+
+fn server_worklog_json(id: &str, user_key: &str, started: &str, seconds: u64, comment: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "started": started,
+        "timeSpentSeconds": seconds,
+        "comment": comment,
+        "author": { "key": user_key, "name": user_key.to_lowercase() }
+    })
+}
+
+#[test]
+fn server_with_no_username_sends_the_token_as_a_bearer_pat() {
+    let (base, seen) = fake_jira(vec![json!({ "key": "JIRAUSER10100", "name": "jdoe", "displayName": "J Doe" })]);
+    let me = server_gateway(&base, "").myself().expect("signed in");
+
+    let r = only(&seen);
+    assert_eq!(r.path(), "/rest/api/2/myself", "Server / DC has no REST v3");
+    assert_eq!(r.auth, "Bearer pat-or-password", "a PAT needs no username");
+    assert_eq!(me.account_id, "JIRAUSER10100", "worklogs are matched on the user key");
+    assert_eq!(me.display_name, "J Doe");
+}
+
+#[test]
+fn server_with_a_username_uses_basic_auth() {
+    let (base, seen) = fake_jira(vec![json!({ "name": "jdoe", "displayName": "J Doe" })]);
+    let me = server_gateway(&base, "jdoe").myself().expect("signed in");
+
+    let r = only(&seen);
+    assert!(r.auth.starts_with("Basic "), "{}", r.auth);
+    assert_eq!(me.account_id, "jdoe", "an old server without a key falls back to the name");
+}
+
+#[test]
+fn cloud_still_uses_basic_auth_with_the_email_on_rest_v3() {
+    let (base, seen) = fake_jira(vec![json!({ "accountId": "acc-1", "displayName": "Me" })]);
+    gateway(&base).myself().expect("signed in");
+    let r = only(&seen);
+    assert_eq!(r.path(), "/rest/api/3/myself");
+    assert!(r.auth.starts_with("Basic "), "{}", r.auth);
+}
+
+#[test]
+fn server_search_pages_with_start_at_until_total() {
+    let issue = |k: &str| json!({ "key": k, "fields": { "summary": k, "status": { "name": "To Do" } } });
+    let (base, seen) = fake_jira(vec![
+        json!({ "startAt": 0, "maxResults": 2, "total": 3, "issues": [issue("A-1"), issue("A-2")] }),
+        json!({ "startAt": 2, "maxResults": 2, "total": 3, "issues": [issue("A-3")] }),
+    ]);
+    let out = server_gateway(&base, "").search_issues("assignee = currentUser()", 50).expect("searched");
+    let keys: Vec<String> = out.iter().map(|i| i.key.to_string()).collect();
+    assert_eq!(keys, vec!["A-1", "A-2", "A-3"]);
+
+    let v = seen.lock().unwrap();
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].path(), "/rest/api/2/search", "Server / DC has no /search/jql");
+    assert_eq!(v[0].query().get("startAt").map(String::as_str), Some("0"));
+    assert_eq!(v[1].query().get("startAt").map(String::as_str), Some("2"));
+    assert_eq!(v[0].query().get("jql").map(String::as_str), Some("assignee = currentUser()"));
+}
+
+#[test]
+fn server_keeps_only_my_worklogs_by_user_key_and_reads_plain_comments() {
+    let (base, _seen) = fake_jira(vec![json!({
+        "startAt": 0, "total": 1,
+        "issues": [{
+            "key": "A-1",
+            "fields": {
+                "summary": "Fix auth", "status": { "name": "In Progress" },
+                "worklog": {
+                    "total": 2,
+                    "worklogs": [
+                        server_worklog_json("mine", "JIRAUSER1", &started_at(2026, 9, 16, 9), 3600, "fix expiry\nsecond line"),
+                        server_worklog_json("theirs", "JIRAUSER2", &started_at(2026, 9, 16, 10), 7200, "")
+                    ]
+                }
+            }
+        }]
+    })]);
+    let out = server_gateway(&base, "").search_issues_with_worklogs("x", 50, "JIRAUSER1", false).expect("searched");
+    let mine = &out[0].my_worklogs;
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].id, "mine");
+    assert_eq!(mine[0].comment, "fix expiry\nsecond line");
+}
+
+#[test]
+fn server_posts_and_puts_the_comment_as_plain_text_on_rest_v2() {
+    let (base, seen) = fake_jira(vec![
+        server_worklog_json("1", "JIRAUSER1", &started_at(2026, 9, 16, 9), 3600, "a"),
+        server_worklog_json("1", "JIRAUSER1", &started_at(2026, 9, 16, 9), 3600, ""),
+    ]);
+    let gw = server_gateway(&base, "");
+    let mut req = new_worklog();
+    req.comment_paragraphs = vec!["fix expiry".into(), "details".into()];
+    gw.add_worklog(&req).expect("created");
+    req.comment_paragraphs.clear();
+    gw.update_worklog("1", &req).expect("updated");
+
+    let v = seen.lock().unwrap();
+    assert_eq!(v[0].method, "POST");
+    assert_eq!(v[0].path(), "/rest/api/2/issue/A-1/worklog");
+    let body: serde_json::Value = serde_json::from_str(&v[0].body).unwrap();
+    assert_eq!(body["comment"], "fix expiry\ndetails", "Server / DC takes text, not ADF");
+    assert_eq!(v[1].method, "PUT");
+    let body: serde_json::Value = serde_json::from_str(&v[1].body).unwrap();
+    assert_eq!(body["comment"], "", "an empty comment clears the old one");
+}
+
+#[test]
+fn server_my_worklogs_keeps_the_window_even_if_the_server_ignores_it() {
+    let (base, seen) = fake_jira(vec![json!({
+        "startAt": 0, "maxResults": 1000, "total": 3,
+        "worklogs": [
+            server_worklog_json("old", "JIRAUSER1", &started_at(2026, 8, 1, 9), 3600, ""),
+            server_worklog_json("in", "JIRAUSER1", &started_at(2026, 9, 16, 9), 3600, ""),
+            server_worklog_json("theirs", "JIRAUSER2", &started_at(2026, 9, 16, 9), 3600, "")
+        ]
+    })]);
+    let window = Window { from: NaiveDate::from_ymd_opt(2026, 9, 14).unwrap(), to: NaiveDate::from_ymd_opt(2026, 9, 20).unwrap() };
+    let out = server_gateway(&base, "").my_worklogs(&key("A-1"), "JIRAUSER1", Some(&window)).expect("fetched");
+    let ids: Vec<&str> = out.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, vec!["in"]);
+    assert_eq!(only(&seen).path(), "/rest/api/2/issue/A-1/worklog");
+}
+
+#[test]
+fn a_context_path_is_kept_in_every_request() {
+    let (base, seen) = fake_jira(vec![json!({ "key": "K", "displayName": "D" })]);
+    server_gateway(&format!("{base}/jira"), "").myself().expect("signed in");
+    assert_eq!(only(&seen).path(), "/jira/rest/api/2/myself");
 }

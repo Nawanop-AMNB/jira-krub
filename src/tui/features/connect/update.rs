@@ -1,7 +1,7 @@
-use super::model::{Action, Focus as F, Model, TestState};
+use super::model::{Action, Focus as F, Login, Model, TestState};
 use crate::application::use_cases::test_connection::{self, Outcome};
 use crate::application::{Config, Credentials};
-use crate::domain::SiteUrl;
+use crate::domain::{Deployment, SiteUrl};
 use crate::tui::action::Action as Global;
 use crate::tui::app::{App, Screen};
 use crate::tui::msg::Msg;
@@ -29,6 +29,9 @@ pub fn keys(m: &Model, key: &KeyEvent) -> Option<Global> {
     } else {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => Quit,
+            // On the sign-in row ←/→ change the choice instead of moving.
+            KeyCode::Right if m.focus == F::Login => Cycle(1),
+            KeyCode::Left if m.focus == F::Login => Cycle(-1),
             KeyCode::Down | KeyCode::Right => FocusNext,
             KeyCode::Up | KeyCode::Left => FocusPrev,
             KeyCode::Enter => Activate,
@@ -45,7 +48,7 @@ fn open_field(m: &mut Model) {
     }
     m.backup = match m.focus {
         F::Site => m.site.text().to_string(),
-        F::Email => m.email.text().to_string(),
+        F::User => m.user.text().to_string(),
         _ => m.token.text().to_string(),
     };
     m.editing = true;
@@ -63,7 +66,7 @@ fn model(app: &mut App) -> Option<&mut Model> {
 
 fn validate(m: &mut Model) -> Option<Credentials> {
     m.site_err = None;
-    m.email_err = None;
+    m.user_err = None;
     m.token_err = None;
     let site = match SiteUrl::parse(m.site.text()) {
         Ok(s) => Some(s),
@@ -72,25 +75,41 @@ fn validate(m: &mut Model) -> Option<Credentials> {
             None
         }
     };
-    let email = m.email.text().trim().to_string();
-    let email_ok = {
-        let parts: Vec<&str> = email.split('@').collect();
-        parts.len() == 2 && !parts[0].is_empty() && parts[1].contains('.') && !parts[1].starts_with('.')
+    let login = m.login;
+    let deployment = login.deployment();
+    // Cloud signs in with the account email; Server / DC with any login name
+    // (often not an email at all), or none at all for a personal access token.
+    let username = if login.needs_user() { m.user.text().trim().to_string() } else { String::new() };
+    let user_err = match login {
+        Login::Cloud => {
+            let parts: Vec<&str> = username.split('@').collect();
+            let ok = parts.len() == 2 && !parts[0].is_empty() && parts[1].contains('.') && !parts[1].starts_with('.');
+            (!ok).then_some("enter a valid email")
+        }
+        Login::ServerPassword if username.is_empty() => Some("username is required"),
+        Login::ServerPassword if username.chars().any(char::is_whitespace) => Some("no spaces in a username"),
+        Login::ServerPassword | Login::ServerPat => None,
     };
-    if !email_ok {
-        m.email_err = Some("enter a valid email".into());
-    }
+    m.user_err = user_err.map(String::from);
+    let user_ok = user_err.is_none();
     let token = m.token_value();
     if token.trim().is_empty() {
-        m.token_err = Some("token is required".into());
+        m.token_err = Some(
+            match login {
+                Login::Cloud => "API token is required",
+                Login::ServerPat => "personal access token is required",
+                Login::ServerPassword => "password is required",
+            }
+            .into(),
+        );
     }
-    match (site, email_ok, m.token_err.is_none()) {
-        (Some(site), true, true) => Some(Credentials { site, email, api_token: token }),
+    match (site, user_ok, m.token_err.is_none()) {
+        (Some(site), true, true) => Some(Credentials { site, deployment, username, api_token: token }),
         _ => {
             m.focus = if m.site_err.is_some() {
                 F::Site
-            } else if m.email_err.is_some() {
-                F::Email
+            } else if m.user_err.is_some() {
+                F::User
             } else {
                 F::Token
             };
@@ -171,14 +190,27 @@ pub fn on_tested(app: &mut App, creds: Credentials, outcome: Outcome) {
             }
         }
         Outcome::Unauthorized => {
-            m.test = TestState::Err("401 unauthorized — check email and token".into());
+            let hint = match creds.deployment {
+                Deployment::Cloud => "check email and API token",
+                Deployment::Server if creds.uses_bearer() => "personal access token rejected or expired",
+                Deployment::Server => "check username and password",
+            };
+            m.test = TestState::Err(format!("401 unauthorized — {hint}"));
             m.token_err = Some("rejected".into());
             m.focus = F::Token;
         }
         Outcome::NotJira => {
-            m.test = TestState::Err("404 — site reachable but not a Jira Cloud API, check URL".into());
-            m.site_err = Some("not a Jira Cloud API".into());
-            m.focus = F::Site;
+            let (msg, err, focus) = match creds.deployment {
+                // A self-hosted Jira has no REST v3: the likeliest fix is the kind.
+                Deployment::Cloud if creds.site.likely_deployment() == Deployment::Server => {
+                    ("404 — no Jira Cloud API here; self-hosted? pick Server / DC in Sign in", "not Jira Cloud", F::Login)
+                }
+                Deployment::Cloud => ("404 — site reachable but not a Jira Cloud API, check URL", "not a Jira Cloud API", F::Site),
+                Deployment::Server => ("404 — no Jira REST API here; check the URL (and context path, e.g. /jira)", "no Jira REST API", F::Site),
+            };
+            m.test = TestState::Err(msg.into());
+            m.site_err = Some(err.into());
+            m.focus = focus;
         }
         Outcome::Network(e) => {
             m.test = TestState::Err(format!("site not found / network: {e}"));
@@ -190,6 +222,14 @@ pub fn on_tested(app: &mut App, creds: Credentials, outcome: Outcome) {
 }
 
 pub fn update(app: &mut App, action: Action) {
+    apply(app, action);
+    // Typing the site keeps the Cloud / Server guess in step with it.
+    if let Some(m) = model(app) {
+        m.guess_login();
+    }
+}
+
+fn apply(app: &mut App, action: Action) {
     use Action::*;
     match action {
         Quit => {
@@ -208,6 +248,11 @@ pub fn update(app: &mut App, action: Action) {
         Activate => {
             let focus = model(app).map(|m| m.focus);
             match focus {
+                Some(F::Login) => {
+                    if let Some(m) = model(app) {
+                        m.cycle_login(1);
+                    }
+                }
                 Some(F::SaveBtn) => save(app),
                 Some(F::QuitBtn) => update(app, Quit),
                 Some(F::TestBtn) => start_test(app),
@@ -222,7 +267,12 @@ pub fn update(app: &mut App, action: Action) {
         Commit(delta) => {
             let Some(m) = model(app) else { return };
             m.editing = false;
-            m.focus = if delta < 0 { m.focus.prev() } else { m.focus.next() };
+            let step = if delta < 0 { -1 } else { 1 };
+            m.focus = m.step_focus(m.focus, step);
+            // The sign-in selector isn't typed into: walk past it.
+            if m.focus == F::Login {
+                m.focus = m.step_focus(m.focus, step);
+            }
             // walking forward through the fields keeps typing; buttons stop the walk
             if delta > 0 && m.focus.is_field() {
                 open_field(m);
@@ -243,8 +293,13 @@ pub fn update(app: &mut App, action: Action) {
         other => {
             let Some(m) = model(app) else { return };
             match other {
-                FocusNext => m.focus = m.focus.next(),
-                FocusPrev => m.focus = m.focus.prev(),
+                FocusNext => m.focus = m.step_focus(m.focus, 1),
+                FocusPrev => m.focus = m.step_focus(m.focus, -1),
+                Cycle(delta) => {
+                    m.editing = false;
+                    m.focus = F::Login;
+                    m.cycle_login(delta);
+                }
                 // click = focus and open (click is Enter)
                 Focus(f) => {
                     m.editing = false;

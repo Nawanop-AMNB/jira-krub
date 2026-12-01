@@ -36,7 +36,8 @@ fn config() -> Config {
     Config {
         credentials: Credentials {
             site: SiteUrl::parse("acme.atlassian.net").unwrap(),
-            email: "me@example.com".into(),
+            deployment: crate::domain::Deployment::Cloud,
+            username: "me@example.com".into(),
             api_token: "secret-token".into(),
         },
         global: GlobalSettings {

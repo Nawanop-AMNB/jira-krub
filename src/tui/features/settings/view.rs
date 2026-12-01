@@ -184,7 +184,7 @@ fn draw_global(frame: &mut Frame, app: &App, m: &Model, inner: Rect, mut y: u16,
     frame.render_widget(Paragraph::new(Span::styled(text, style)), rect);
     hits.click(rect, Global::Settings(Action::FocusGlobal(GlobalField::Connection)));
     if let Some(c) = &app.config {
-        let who = format!("{} · {}", c.credentials.site, c.credentials.email);
+        let who = format!("{} · {}", c.credentials.site, c.credentials.who());
         let x = value_x(inner) + 1;
         frame.render_widget(Paragraph::new(Span::styled(who, theme::dim())), Rect { x, y, width: (inner.x + inner.width).saturating_sub(x + PAD), height: 1 });
     }

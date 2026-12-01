@@ -1,6 +1,6 @@
 use crate::application::ports::{GatewayError, GatewayErrorKind, IssueWithWorklogs, JiraGateway, Me, NewWorklog, Window};
 use crate::application::Credentials;
-use crate::domain::{Issue, IssueKey, ParentRef, RemoteWorklog, StatusCategory};
+use crate::domain::{Deployment, Issue, IssueKey, ParentRef, RemoteWorklog, StatusCategory};
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone};
 use reqwest::blocking::{Client, RequestBuilder};
@@ -9,10 +9,16 @@ use std::time::Duration;
 
 const STARTED_FMT: &str = "%Y-%m-%dT%H:%M:%S%.3f%z";
 
+/// One client for both products. Cloud and Server / Data Center differ in:
+/// REST version (3 vs 2), search paging (`nextPageToken` vs `startAt`), the
+/// user id worklog authors are matched on (`accountId` vs `key`), comment
+/// format (ADF vs plain text) and auth (email + API token vs PAT as Bearer,
+/// or username + password).
 pub struct HttpJiraGateway {
     http: Client,
     base: String,
-    email: String,
+    deployment: Deployment,
+    username: String,
     token: String,
 }
 
@@ -25,17 +31,48 @@ impl HttpJiraGateway {
         Ok(Self {
             http,
             base: creds.site.as_str().to_string(),
-            email: creds.email.clone(),
+            deployment: creds.deployment,
+            username: creds.username.trim().to_string(),
             token: creds.api_token.clone(),
         })
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}/rest/api/3{}", self.base, path)
+        let version = match self.deployment {
+            Deployment::Cloud => 3,
+            Deployment::Server => 2,
+        };
+        format!("{}/rest/api/{version}{}", self.base, path)
     }
 
-    /// Paged `/search/jql`, returning the raw issue objects.
     fn search_raw(&self, jql: &str, max: usize, fields: &str) -> Result<Vec<Value>> {
+        match self.deployment {
+            Deployment::Cloud => self.search_raw_cloud(jql, max, fields),
+            Deployment::Server => self.search_raw_server(jql, max, fields),
+        }
+    }
+
+    /// Server / DC: classic `/search`, paged by `startAt` against `total`.
+    fn search_raw_server(&self, jql: &str, max: usize, fields: &str) -> Result<Vec<Value>> {
+        let mut out: Vec<Value> = Vec::new();
+        loop {
+            let page = (max - out.len()).clamp(1, 100);
+            let q = [("jql", jql.to_string()), ("fields", fields.to_string()), ("startAt", out.len().to_string()), ("maxResults", page.to_string())];
+            let v = self.send(self.http.get(self.url("/search")).query(&q), "search")?;
+            let issues = v["issues"].as_array().cloned().unwrap_or_default();
+            let n = issues.len();
+            out.extend(issues);
+            let total = v["total"].as_u64().unwrap_or(0) as usize;
+            if n == 0 || out.len() >= total || out.len() >= max {
+                break;
+            }
+        }
+        out.truncate(max);
+        Ok(out)
+    }
+
+    /// Cloud: paged `/search/jql`, returning the raw issue objects.
+    fn search_raw_cloud(&self, jql: &str, max: usize, fields: &str) -> Result<Vec<Value>> {
         let mut out: Vec<Value> = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -56,8 +93,12 @@ impl HttpJiraGateway {
     }
 
     fn send(&self, rb: RequestBuilder, what: &str) -> Result<Value> {
+        let rb = match self.deployment {
+            // Data Center PAT: the token alone identifies the user.
+            Deployment::Server if self.username.is_empty() => rb.bearer_auth(&self.token),
+            _ => rb.basic_auth(&self.username, Some(&self.token)),
+        };
         let resp = rb
-            .basic_auth(&self.email, Some(&self.token))
             .header("Accept", "application/json")
             .send()
             .map_err(|e| {
@@ -180,6 +221,16 @@ fn parse_issue(v: &Value) -> Option<Issue> {
     Some(issue)
 }
 
+/// The id `myself` returns and worklog authors are matched on: Cloud's
+/// `accountId`, Server / DC's user `key` (falling back to `name`, which
+/// some old servers return without a key).
+fn user_id(deployment: Deployment, user: &Value) -> Option<&str> {
+    match deployment {
+        Deployment::Cloud => user["accountId"].as_str(),
+        Deployment::Server => user["key"].as_str().or_else(|| user["name"].as_str()),
+    }
+}
+
 fn parse_worklog(key: &IssueKey, w: &Value) -> Option<RemoteWorklog> {
     let started = DateTime::parse_from_str(w["started"].as_str()?, STARTED_FMT).ok()?;
     Some(RemoteWorklog {
@@ -187,7 +238,11 @@ fn parse_worklog(key: &IssueKey, w: &Value) -> Option<RemoteWorklog> {
         issue_key: key.clone(),
         started,
         seconds: w["timeSpentSeconds"].as_u64().unwrap_or(0),
-        comment: adf_text(&w["comment"]),
+        // Server / DC send the comment as plain text, Cloud as ADF.
+        comment: match w["comment"].as_str() {
+            Some(text) => text.trim_end().to_string(),
+            None => adf_text(&w["comment"]),
+        },
     })
 }
 
@@ -225,11 +280,30 @@ fn adf_doc(paragraphs: &[String]) -> Value {
     })
 }
 
+impl HttpJiraGateway {
+    fn is_mine(&self, worklog: &Value, account_id: &str) -> bool {
+        user_id(self.deployment, &worklog["author"]) == Some(account_id)
+    }
+
+    /// The `comment` body: ADF on Cloud, plain text (one line per
+    /// paragraph) on Server / DC. An empty one clears a previous comment.
+    fn comment_body(&self, paragraphs: &[String]) -> Value {
+        match self.deployment {
+            Deployment::Cloud => adf_doc(paragraphs),
+            Deployment::Server => Value::String(paragraphs.join("\n")),
+        }
+    }
+}
+
 impl JiraGateway for HttpJiraGateway {
     fn myself(&self) -> Result<Me> {
         let v = self.send(self.http.get(self.url("/myself")), "myself")?;
+        let what = match self.deployment {
+            Deployment::Cloud => "myself: no accountId",
+            Deployment::Server => "myself: no user key",
+        };
         Ok(Me {
-            account_id: v["accountId"].as_str().context("myself: no accountId")?.to_string(),
+            account_id: user_id(self.deployment, &v).context(what)?.to_string(),
             display_name: v["displayName"].as_str().unwrap_or("").to_string(),
         })
     }
@@ -250,7 +324,7 @@ impl JiraGateway for HttpJiraGateway {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|w| w["author"]["accountId"].as_str() == Some(account_id))
+                    .filter(|w| self.is_mine(w, account_id))
                     .filter_map(|w| parse_worklog(&issue.key, w))
                     .collect();
                 let total = field["total"].as_u64().unwrap_or(0);
@@ -287,8 +361,11 @@ impl JiraGateway for HttpJiraGateway {
             let n = list.len() as u64;
             out.extend(
                 list.iter()
-                    .filter(|w| w["author"]["accountId"].as_str() == Some(account_id))
-                    .filter_map(|w| parse_worklog(key, w)),
+                    .filter(|w| self.is_mine(w, account_id))
+                    .filter_map(|w| parse_worklog(key, w))
+                    // Older Server / DC builds ignore `startedAfter`/`startedBefore`
+                    // and return every worklog; keep the window either way.
+                    .filter(|w| window.is_none_or(|win| win.contains(w.started.with_timezone(&Local).date_naive()))),
             );
             let total = v["total"].as_u64().unwrap_or(0);
             start += n;
@@ -305,7 +382,7 @@ impl JiraGateway for HttpJiraGateway {
             "started": req.started.format(STARTED_FMT).to_string(),
         });
         if !req.comment_paragraphs.is_empty() {
-            body["comment"] = adf_doc(&req.comment_paragraphs);
+            body["comment"] = self.comment_body(&req.comment_paragraphs);
         }
         let v = self.send(
             self.http
@@ -321,8 +398,8 @@ impl JiraGateway for HttpJiraGateway {
         let body = json!({
             "timeSpentSeconds": req.seconds,
             "started": req.started.format(STARTED_FMT).to_string(),
-            // An explicit empty doc clears a previous comment.
-            "comment": adf_doc(&req.comment_paragraphs),
+            // An explicit empty comment clears a previous one.
+            "comment": self.comment_body(&req.comment_paragraphs),
         });
         let v = self.send(
             self.http

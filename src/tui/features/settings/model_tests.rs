@@ -17,7 +17,8 @@ fn holiday(y: i32, m: u32, d: u32, name: &str) -> Holiday {
 fn config_with(year: i32, holidays: Vec<Holiday>) -> Config {
     let mut c = Config::with_defaults(Credentials {
         site: SiteUrl::parse("https://acme.atlassian.net").unwrap(),
-        email: "me@example.com".into(),
+        deployment: crate::domain::Deployment::Cloud,
+        username: "me@example.com".into(),
         api_token: "tok".into(),
     });
     if !holidays.is_empty() {
