@@ -141,6 +141,8 @@ fn years_with_empty_settings_are_not_written_on_save() {
         deployment: crate::domain::Deployment::Cloud,
         username: "me@example.com".into(),
         api_token: "tok".into(),
+
+        account_id: None,
     });
     cfg.global.default_start = StartTime::parse("09:00").unwrap();
     cfg.years.insert(2025, YearSettings::default());
@@ -191,6 +193,8 @@ fn a_server_pat_connection_round_trips_without_a_username() {
         deployment: crate::domain::Deployment::Server,
         username: String::new(),
         api_token: "pat-123".into(),
+
+        account_id: None,
     };
     let store = TomlConfigStore::at(path.clone());
     store.save(&Config::with_defaults(creds.clone())).unwrap();
@@ -217,13 +221,15 @@ fn a_server_username_is_written_under_username_and_cloud_keeps_email() {
         deployment: crate::domain::Deployment::Server,
         username: "jdoe".into(),
         api_token: "pw".into(),
+
+        account_id: None,
     };
     store.save(&Config::with_defaults(server.clone())).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("username = \"jdoe\""), "{text}");
     assert_eq!(store.load().unwrap().unwrap().credentials, server);
 
-    let cloud = Credentials { site: SiteUrl::parse("acme.atlassian.net").unwrap(), deployment: crate::domain::Deployment::Cloud, username: "me@example.com".into(), api_token: "t".into() };
+    let cloud = Credentials { site: SiteUrl::parse("acme.atlassian.net").unwrap(), deployment: crate::domain::Deployment::Cloud, username: "me@example.com".into(), api_token: "t".into(), account_id: None };
     store.save(&Config::with_defaults(cloud.clone())).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("email = \"me@example.com\"") && text.contains("deployment = \"cloud\""), "{text}");

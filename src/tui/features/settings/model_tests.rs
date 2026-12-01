@@ -20,6 +20,8 @@ fn config_with(year: i32, holidays: Vec<Holiday>) -> Config {
         deployment: crate::domain::Deployment::Cloud,
         username: "me@example.com".into(),
         api_token: "tok".into(),
+
+        account_id: None,
     });
     if !holidays.is_empty() {
         c.years.insert(year, YearSettings { hours_per_day: None, holidays });

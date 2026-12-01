@@ -1,5 +1,6 @@
-//! `state.json`: every entry state survives a restart, and a pre-0.3 file's
-//! second paragraph (`detail`) is folded back into the description (R3).
+//! `state.json`: every entry state survives a restart, a pre-0.3 file's
+//! second paragraph (`detail`) is folded back into the description (R3),
+//! and each connection keeps its own entries and watchlist.
 
 use super::json_state::JsonStateStore;
 use crate::application::StateStore;
@@ -48,8 +49,8 @@ fn roundtrip_states(name: &str, states: Vec<(&str, EntryState)>) -> Vec<(String,
     for (id, s) in &states {
         l.add(entry(id, s.clone()));
     }
-    store.save(&l).unwrap();
-    let back = store.load().unwrap();
+    store.save("p", &l).unwrap();
+    let back = store.load("p").unwrap();
     back.entries().iter().map(|e| (e.id.as_str().to_string(), e.state.clone())).collect()
 }
 
@@ -101,7 +102,7 @@ fn a_legacy_detail_field_becomes_the_second_description_line() {
         }"#,
     )
     .unwrap();
-    let l = JsonStateStore::at(path).load().unwrap();
+    let l = JsonStateStore::at(path).load("p").unwrap();
     let e = l.entries().first().expect("the legacy row loads");
     assert_eq!(e.title, "fix expiry\nbumped the timeout", "the old second paragraph is not lost");
     assert_eq!(e.comment_paragraphs(), vec!["fix expiry".to_string(), "bumped the timeout".to_string()]);
@@ -118,6 +119,73 @@ fn a_legacy_row_without_detail_keeps_its_title_unchanged() {
              "watchlist": [] }"#,
     )
     .unwrap();
-    let l = JsonStateStore::at(path).load().unwrap();
+    let l = JsonStateStore::at(path).load("p").unwrap();
     assert_eq!(l.entries()[0].title, "fix expiry");
+}
+
+// ---- one ledger per connection ------------------------------------------------
+
+fn watching(keys: &[&str]) -> Ledger {
+    let mut l = Ledger::default();
+    for k in keys {
+        l.watch(&IssueKey::parse(k).unwrap());
+    }
+    l
+}
+
+fn watched(l: &Ledger) -> Vec<String> {
+    l.watchlist().iter().map(|k| k.as_str().to_string()).collect()
+}
+
+#[test]
+fn each_connection_keeps_its_own_watchlist_and_entries() {
+    let dir = TempDir::new("per-profile");
+    let store = JsonStateStore::at(dir.file("state.json"));
+    let mut a = watching(&["A-1"]);
+    a.add(entry("a1", EntryState::Staged));
+    store.save("https://a.atlassian.net#me@a.com", &a).unwrap();
+    store.save("https://jira.corp.com#id:JIRAUSER1", &watching(&["OPS-7", "OPS-8"])).unwrap();
+
+    let back_a = store.load("https://a.atlassian.net#me@a.com").unwrap();
+    assert_eq!(watched(&back_a), vec!["A-1"]);
+    assert_eq!(back_a.entries().len(), 1);
+    let back_b = store.load("https://jira.corp.com#id:JIRAUSER1").unwrap();
+    assert_eq!(watched(&back_b), vec!["OPS-7", "OPS-8"]);
+    assert!(back_b.entries().is_empty(), "A's staged entry never shows up under B");
+    assert_eq!(store.load("https://new.example.com#x").unwrap(), Ledger::default(), "an unseen connection starts empty");
+}
+
+#[test]
+fn a_v1_file_is_adopted_by_the_first_connection_only() {
+    let dir = TempDir::new("v1-adopt");
+    let path = dir.file("state.json");
+    std::fs::write(
+        &path,
+        r#"{ "version": 1, "entries": [ { "id": "a", "issue_key": "X-1", "date": "2026-09-16",
+             "start": "09:00", "seconds": 3600, "title": "t", "state": "staged" } ],
+             "watchlist": [ { "key": "KAN-12" } ] }"#,
+    )
+    .unwrap();
+    let store = JsonStateStore::at(path.clone());
+    let first = store.load("first").unwrap();
+    assert_eq!(watched(&first), vec!["KAN-12"]);
+    assert_eq!(first.entries().len(), 1);
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"version\": 2") && text.contains("\"first\""), "migrated on the spot: {text}");
+    assert_eq!(store.load("second").unwrap(), Ledger::default(), "the next account does not inherit it");
+    assert_eq!(watched(&store.load("first").unwrap()), vec!["KAN-12"]);
+}
+
+#[test]
+fn an_unreadable_file_is_kept_aside_and_saving_still_works() {
+    let dir = TempDir::new("unreadable");
+    let path = dir.file("state.json");
+    std::fs::write(&path, "{ not json").unwrap();
+    let store = JsonStateStore::at(path.clone());
+    assert!(store.load("p").is_err());
+    store.save("p", &watching(&["A-1"])).unwrap();
+    assert_eq!(watched(&store.load("p").unwrap()), vec!["A-1"]);
+    let kept = std::fs::read_dir(&dir.0).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().contains("unreadable-"));
+    assert!(kept, "the broken file is moved aside, not overwritten");
 }

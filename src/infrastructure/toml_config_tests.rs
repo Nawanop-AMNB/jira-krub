@@ -39,6 +39,8 @@ fn config() -> Config {
             deployment: crate::domain::Deployment::Cloud,
             username: "me@example.com".into(),
             api_token: "secret-token".into(),
+
+            account_id: None,
         },
         global: GlobalSettings {
             hours_per_day: 7,

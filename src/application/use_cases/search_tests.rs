@@ -18,7 +18,7 @@ fn query_shorter_than_two_chars_returns_empty_without_calling_the_gateway() {
 }
 
 #[test]
-fn key_shaped_query_falls_back_to_text_search_when_primary_jql_fails() {
+fn key_shaped_query_falls_back_to_text_search_when_the_project_and_the_key_are_unknown() {
     let gw = FakeGateway::new(Script {
         searches: [
             Err(gateway_error(GatewayErrorKind::Other, "search: HTTP 400 no project KAN")),
@@ -32,11 +32,63 @@ fn key_shaped_query_falls_back_to_text_search_when_primary_jql_fails() {
     assert_eq!(out[0].key.as_str(), "X-1");
     assert_eq!(
         *gw.calls().jql,
-        vec![
-            "(key = KAN-1 OR project = KAN) ORDER BY updated DESC".to_string(),
-            "text ~ \"kan-1*\" ORDER BY updated DESC".to_string(),
-        ]
+        vec!["project = KAN ORDER BY updated DESC".to_string(), "text ~ \"kan-1*\" ORDER BY updated DESC".to_string()]
     );
+    assert_eq!(gw.calls().get_issue, vec![key("KAN-1")], "the exact key is looked up on its own");
+}
+
+/// The reported bug: an existing key that isn't among the project's most
+/// recently updated issues used to be cut off before ranking.
+#[test]
+fn an_exact_key_is_found_and_first_even_when_the_project_search_misses_it() {
+    let recent: Vec<_> = (100..150).map(|n| issue(&format!("KAN-{n}"))).collect();
+    let mut script = Script { searches: [Ok(recent)].into(), ..Default::default() };
+    script.issues.insert("KAN-7".into(), issue("KAN-7"));
+    let gw = FakeGateway::new(script);
+    let out = run(&gw, "kan-7").unwrap();
+    assert_eq!(out[0].key.as_str(), "KAN-7");
+}
+
+#[test]
+fn a_key_that_does_not_exist_yet_still_lists_keys_starting_with_it() {
+    // `KAN-1` itself is missing (404); typing it must not error or go blank.
+    let gw = FakeGateway::new(Script {
+        searches: [Ok(vec![issue("KAN-3"), issue("KAN-120"), issue("KAN-12"), issue("KAN-15")])].into(),
+        ..Default::default()
+    });
+    let out = run(&gw, "KAN-1").unwrap();
+    let keys: Vec<&str> = out.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(keys, vec!["KAN-12", "KAN-15", "KAN-120", "KAN-3"], "starts-with in number order, then the rest");
+}
+
+#[test]
+fn an_exact_hit_is_enough_when_the_project_search_fails() {
+    let mut script = Script {
+        searches: [Err(gateway_error(GatewayErrorKind::Other, "search: HTTP 400"))].into(),
+        ..Default::default()
+    };
+    script.issues.insert("OPS-7".into(), issue("OPS-7"));
+    let gw = FakeGateway::new(script);
+    let out = run(&gw, "ops-7").unwrap();
+    assert_eq!(out.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["OPS-7"]);
+    assert_eq!(gw.calls().jql.len(), 1, "no text fallback once the key itself was found");
+}
+
+#[test]
+fn an_exact_hit_is_not_listed_twice() {
+    let mut script = Script { searches: [Ok(vec![issue("KAN-2"), issue("KAN-7")])].into(), ..Default::default() };
+    script.issues.insert("KAN-7".into(), issue("KAN-7"));
+    let gw = FakeGateway::new(script);
+    let out = run(&gw, "kan-7").unwrap();
+    assert_eq!(out.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["KAN-7", "KAN-2"]);
+}
+
+#[test]
+fn text_and_project_queries_do_not_look_up_a_key() {
+    let gw = FakeGateway::new(Script::default());
+    run(&gw, "sso outage").unwrap();
+    run(&gw, "kan").unwrap();
+    assert!(gw.calls().get_issue.is_empty());
 }
 
 #[test]

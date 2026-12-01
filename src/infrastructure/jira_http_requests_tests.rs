@@ -130,6 +130,8 @@ fn gateway(base: &str) -> HttpJiraGateway {
         deployment: crate::domain::Deployment::Cloud,
         username: "me@example.com".into(),
         api_token: "tok".into(),
+
+        account_id: None,
     })
     .unwrap()
 }
@@ -403,6 +405,8 @@ fn server_gateway(base: &str, username: &str) -> HttpJiraGateway {
         deployment: crate::domain::Deployment::Server,
         username: username.into(),
         api_token: "pat-or-password".into(),
+
+        account_id: None,
     })
     .unwrap()
 }

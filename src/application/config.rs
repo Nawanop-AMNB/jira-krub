@@ -14,12 +14,32 @@ pub struct Credentials {
     /// Cloud: API token. Server / Data Center: PAT, or the password when
     /// `username` is set.
     pub api_token: String,
+    /// Who `/myself` said this is (Cloud `accountId`, Server user key),
+    /// recorded when the connection is tested. A PAT carries no username, so
+    /// this is what tells two PAT accounts on one site apart.
+    pub account_id: Option<String>,
 }
 
 impl Credentials {
     /// Server / Data Center with no username: the token is a PAT.
     pub fn uses_bearer(&self) -> bool {
         self.deployment == Deployment::Server && self.username.trim().is_empty()
+    }
+
+    /// Which local state (staged entries, watchlist) belongs to this
+    /// connection: one per site + account, so switching accounts never mixes
+    /// them. Username-based for email / username sign-ins (stable across
+    /// token rotation); the recorded account id for a PAT.
+    pub fn profile_key(&self) -> String {
+        let who = if self.uses_bearer() {
+            match &self.account_id {
+                Some(id) => format!("id:{id}"),
+                None => "pat".to_string(),
+            }
+        } else {
+            self.username.trim().to_lowercase()
+        };
+        format!("{}#{who}", self.site.as_str())
     }
 
     /// Who this connects as, for the Settings screen.
@@ -141,6 +161,8 @@ mod tests {
             deployment: crate::domain::Deployment::Cloud,
             username: "me@example.com".into(),
             api_token: "tok".into(),
+
+            account_id: None,
         })
     }
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {

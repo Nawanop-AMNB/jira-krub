@@ -18,6 +18,8 @@ fn config() -> Config {
         deployment: crate::domain::Deployment::Cloud,
         username: "me@example.com".into(),
         api_token: "tok".into(),
+
+        account_id: None,
     })
 }
 

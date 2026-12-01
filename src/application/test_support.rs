@@ -81,6 +81,11 @@ impl FakeGateway {
         Self { script: Mutex::new(script), calls: Mutex::new(Calls::default()), in_flight: AtomicUsize::new(0), peak_in_flight: AtomicUsize::new(0) }
     }
 
+    /// Change the script mid-test (e.g. what the next sync returns).
+    pub fn script(&self) -> std::sync::MutexGuard<'_, Script> {
+        self.script.lock().unwrap()
+    }
+
     pub fn calls(&self) -> std::sync::MutexGuard<'_, Calls> {
         self.calls.lock().unwrap_or_else(|e| e.into_inner())
     }

@@ -10,7 +10,8 @@ use std::path::PathBuf;
 // ---- file shape -----------------------------------------------------------
 //
 // [connection]  base_url, deployment ("cloud" | "server"), email (Cloud) or
-//               username (Server / DC; absent = api_token is a PAT), api_token
+//               username (Server / DC; absent = api_token is a PAT), api_token,
+//               account_id (who /myself said, recorded on test)
 // [global]      hours_per_day, workdays, default_start_time, quick_stage,
 //               lookback_weeks, auto_watch, jql
 // [year.2026]   hours_per_day, holidays = [{ date, name }]
@@ -29,6 +30,9 @@ struct ConnectionFile {
     email: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     username: String,
+    /// Recorded by `Test connection`; keys the local state for a PAT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_token: Option<String>,
 }
@@ -174,7 +178,7 @@ impl ConfigStore for TomlConfigStore {
         }
 
         Ok(Some(Config {
-            credentials: Credentials { site, deployment, username, api_token },
+            credentials: Credentials { site, deployment, username, api_token, account_id: conn.account_id.filter(|a| !a.trim().is_empty()) },
             global,
             years,
             jql: g.jql.or(f.jql).filter(|j| !j.trim().is_empty()),
@@ -189,6 +193,7 @@ impl ConfigStore for TomlConfigStore {
                 // Cloud keeps the `email` key so an older build can still read it.
                 email: if c.credentials.deployment == Deployment::Cloud { c.credentials.username.clone() } else { String::new() },
                 username: if c.credentials.deployment == Deployment::Server { c.credentials.username.clone() } else { String::new() },
+                account_id: c.credentials.account_id.clone(),
                 api_token: Some(c.credentials.api_token.clone()),
             }),
             global: Some(GlobalFile {

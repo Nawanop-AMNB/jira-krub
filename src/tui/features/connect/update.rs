@@ -104,7 +104,7 @@ fn validate(m: &mut Model) -> Option<Credentials> {
         );
     }
     match (site, user_ok, m.token_err.is_none()) {
-        (Some(site), true, true) => Some(Credentials { site, deployment, username, api_token: token }),
+        (Some(site), true, true) => Some(Credentials { site, deployment, username, api_token: token, account_id: None }),
         _ => {
             m.focus = if m.site_err.is_some() {
                 F::Site
@@ -136,15 +136,20 @@ fn start_test(app: &mut App) {
 }
 
 fn save(app: &mut App) {
+    // A push in flight belongs to the current account's ledger.
+    if app.push.is_some() {
+        app.set_error("a push is still running — save the connection when it finishes");
+        return;
+    }
     let Some(m) = model(app) else { return };
     let tested = match &m.test {
-        TestState::Ok { creds, .. } => Some(creds.clone()),
+        TestState::Ok { creds, account_id, .. } => Some((creds.clone(), account_id.clone())),
         _ => None,
     };
     // Only save what was tested.
     let current = validate(m);
     let creds = match (tested, current) {
-        (Some(t), Some(c)) if t == c => c,
+        (Some((t, account_id)), Some(c)) if t == c => Credentials { account_id: Some(account_id), ..c },
         _ => {
             m.save_after_test = true;
             start_test(app);
@@ -167,13 +172,20 @@ fn save(app: &mut App) {
         }
     }
     app.config = Some(config);
+    let had_profile = app.profile.is_some();
+    let switched = app.switch_profile() && had_profile;
     let from_settings = model(app).is_some_and(|m| m.from_settings);
     if from_settings {
         app.go_settings();
     } else {
         app.set_main_tab(app.main_tab);
     }
-    app.set_status(format!("saved to {}", app.deps.config_store.location()));
+    let who = app.config.as_ref().map(|c| c.credentials.who()).unwrap_or_default();
+    app.set_status(if switched {
+        format!("switched to {who} — its own staged entries and watchlist")
+    } else {
+        format!("saved to {}", app.deps.config_store.location())
+    });
     app.start_sync();
 }
 
@@ -183,7 +195,7 @@ pub fn on_tested(app: &mut App, creds: Credentials, outcome: Outcome) {
     m.save_after_test = false;
     match outcome {
         Outcome::Ok(me) => {
-            m.test = TestState::Ok { display_name: me.display_name, creds };
+            m.test = TestState::Ok { display_name: me.display_name, account_id: me.account_id, creds };
             m.banner = None;
             if save_after {
                 save(app);

@@ -83,7 +83,8 @@ impl Login {
 pub enum TestState {
     Idle,
     Testing,
-    Ok { display_name: String, creds: Credentials },
+    /// `account_id` is who `/myself` said: saved with the connection.
+    Ok { display_name: String, account_id: String, creds: Credentials },
     Err(String),
 }
 
