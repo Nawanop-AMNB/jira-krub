@@ -179,8 +179,84 @@ fn reopening_a_saved_pat_connection_shows_pat() {
         deployment: Deployment::Server,
         username: String::new(),
         api_token: "pat".into(),
+
+        account_id: None,
     };
     let m = Model::new(Some(&creds), None);
     assert_eq!(m.login, Login::ServerPat);
     assert!(m.login_manual, "a saved choice is not re-guessed");
+}
+
+// ---- switching accounts keeps each one's own state ---------------------------
+
+fn watchlist(app: &App) -> Vec<String> {
+    app.ledger.watchlist().iter().map(|k| k.as_str().to_string()).collect()
+}
+
+/// Fill the connect form from scratch (Cloud) and save it.
+fn connect_cloud(app: &mut App, site: &str, email: &str) {
+    app.screen = Screen::Connect(Model::new(None, None));
+    set_field(app, Focus::Site, site);
+    set_field(app, Focus::User, email);
+    set_field(app, Focus::Token, "tok");
+    test_now(app);
+    act(app, connect::Action::Save);
+    settle(app);
+}
+
+#[test]
+fn switching_account_swaps_the_watchlist_and_switching_back_restores_it() {
+    let mut h = harness("switch-account", script_with_issues(Vec::new()));
+    let first = h.app.profile.clone().expect("configured");
+    h.app.ledger.watch(&crate::application::test_support::key("KAN-1"));
+    h.app.save_ledger();
+
+    connect_cloud(&mut h.app, "other.atlassian.net", "you@other.com");
+    assert_ne!(h.app.profile.as_ref(), Some(&first));
+    assert!(watchlist(&h.app).is_empty(), "the other account starts with its own, empty watchlist");
+    h.app.ledger.watch(&crate::application::test_support::key("OPS-9"));
+    h.app.save_ledger();
+
+    connect_cloud(&mut h.app, "acme.atlassian.net", "me@example.com");
+    assert_eq!(h.app.profile.as_ref(), Some(&first));
+    assert_eq!(watchlist(&h.app), vec!["KAN-1"], "back to the first account: its watchlist is back");
+}
+
+#[test]
+fn a_reply_from_the_old_account_never_lands_in_the_new_one() {
+    let mut h = harness("switch-stale", script_with_issues(Vec::new()));
+    {
+        // The old account's next sync is slow and would bring KAN-5.
+        let mut s = h.gateway.script();
+        s.searches = [Ok(vec![crate::application::test_support::issue("KAN-5")]), Ok(Vec::new())].into();
+        s.delay = std::time::Duration::from_millis(60);
+    }
+    h.app.start_sync();
+    let mut cfg = h.app.config.clone().expect("configured");
+    cfg.credentials.site = crate::domain::SiteUrl::parse("other.atlassian.net").unwrap();
+    h.app.config = Some(cfg);
+    assert!(h.app.switch_profile(), "a different site is a different account");
+
+    std::thread::sleep(std::time::Duration::from_millis(600)); // the old sync finishes meanwhile
+    let late = h.app.worker.drain();
+    assert!(late.is_empty(), "the old account's replies go nowhere: {} arrived", late.len());
+    assert!(h.app.remote.mine.is_empty());
+    assert!(!h.app.remote.syncing, "the new account isn't left waiting on the old sync");
+}
+
+#[test]
+fn a_pat_saved_without_an_account_id_keeps_its_data_once_it_gets_one() {
+    const PAT_TOML: &str = "[connection]\nbase_url = \"https://jira.corp.com\"\ndeployment = \"server\"\napi_token = \"pat\"\n";
+    let mut h = super::test_support::harness_with_config("pat-upgrade", script_with_issues(Vec::new()), PAT_TOML);
+    assert_eq!(h.app.profile.as_deref(), Some("https://jira.corp.com#pat"));
+    h.app.ledger.watch(&crate::application::test_support::key("OPS-7"));
+    h.app.save_ledger();
+
+    // Re-save the same PAT connection: the test now records the account id.
+    h.app.screen = Screen::Connect(Model::new(h.app.config.as_ref().map(|c| &c.credentials), None));
+    test_now(&mut h.app);
+    act(&mut h.app, connect::Action::Save);
+    settle(&mut h.app);
+    assert_eq!(h.app.profile.as_deref(), Some("https://jira.corp.com#id:acc-1"));
+    assert_eq!(watchlist(&h.app), vec!["OPS-7"], "same account, same watchlist");
 }

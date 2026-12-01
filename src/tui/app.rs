@@ -104,7 +104,12 @@ pub struct App {
     pub deps: Deps,
     pub gateway: Option<Arc<dyn JiraGateway>>,
     pub config: Option<Config>,
+    /// The ledger of `profile` only: staged entries and the watchlist are
+    /// per connection (site + account).
     pub ledger: Ledger,
+    /// `Credentials::profile_key` of the connection `ledger` belongs to;
+    /// `None` before any connection is configured (nothing is saved then).
+    pub profile: Option<String>,
     pub remote: RemoteCache,
     pub screen: Screen,
     pub main_tab: MainTab,
@@ -124,11 +129,13 @@ pub struct App {
 impl App {
     pub fn new(deps: Deps) -> Result<Self> {
         let today = Local::now().date_naive();
-        let (ledger, ledger_err) = match deps.state_store.load() {
-            Ok(l) => (l, None),
-            Err(e) => (Ledger::default(), Some(e.to_string())),
-        };
         let config = deps.config_store.load().unwrap_or(None);
+        let profile = config.as_ref().map(|c| c.credentials.profile_key());
+        let (ledger, ledger_err) = match profile.as_deref().map(|p| deps.state_store.load(p)) {
+            None => (Ledger::default(), None),
+            Some(Ok(l)) => (l, None),
+            Some(Err(e)) => (Ledger::default(), Some(e.to_string())),
+        };
         let gateway = config.as_ref().and_then(|c| (deps.gateway_factory)(&c.credentials).ok());
         let screen = if gateway.is_some() {
             Screen::Tasks(tasks::Model::new())
@@ -140,6 +147,7 @@ impl App {
             gateway,
             config,
             ledger,
+            profile,
             remote: RemoteCache::default(),
             screen,
             main_tab: MainTab::Tasks,
@@ -208,9 +216,49 @@ impl App {
     // ---- persistence --------------------------------------------------
 
     pub fn save_ledger(&mut self) {
-        if let Err(e) = self.deps.state_store.save(&self.ledger) {
+        let Some(profile) = self.profile.clone() else { return };
+        if let Err(e) = self.deps.state_store.save(&profile, &self.ledger) {
             self.set_error(format!("could not save state: {e}"));
         }
+    }
+
+    /// Point the app at the connection in `self.config`. When that is a
+    /// different site or account, the current ledger is saved under the old
+    /// one, the new one's ledger is loaded, everything fetched for the old
+    /// account is dropped, and so is every reply still in flight for it (a
+    /// fresh worker channel: the old threads' sends go nowhere). Returns
+    /// whether the account changed.
+    pub fn switch_profile(&mut self) -> bool {
+        let next = self.config.as_ref().map(|c| c.credentials.profile_key());
+        if next == self.profile {
+            return false;
+        }
+        // A PAT connection saved before account ids were recorded ("…#pat")
+        // getting its id is the same account, not a switch: keep its data.
+        if let (Some(old), Some(new)) = (&self.profile, &next)
+            && let Some(site) = old.strip_suffix("#pat")
+            && new.strip_prefix(site).is_some_and(|rest| rest.starts_with("#id:"))
+        {
+            self.profile = next;
+            self.save_ledger();
+            return false;
+        }
+        self.save_ledger();
+        self.profile = next;
+        let loaded = self.profile.as_deref().map(|p| self.deps.state_store.load(p));
+        self.ledger = match loaded {
+            None => Ledger::default(),
+            Some(Ok(l)) => l,
+            Some(Err(e)) => {
+                self.set_error(format!("state unreadable for this account, starting empty: {e}"));
+                Ledger::default()
+            }
+        };
+        self.remote = RemoteCache::default();
+        self.worker = Worker::default();
+        self.push = None;
+        self.search_req += 1;
+        true
     }
 
     // ---- navigation ---------------------------------------------------

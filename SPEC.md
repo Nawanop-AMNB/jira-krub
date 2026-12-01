@@ -234,6 +234,14 @@ Ordered by priority.
 - `state ∈ { pending, pushed, failed }`.
 - Persisted at `~/.local/share/jira-krub/state.json` (XDG data dir) together
   with the watchlist; written atomically on every change.
+- **Per connection.** Entries and watchlist belong to one site + account
+  (`profiles["<site>#<who>"]`, where `<who>` is the lower-cased email /
+  username, or `id:<account id from /myself>` for a PAT). Saving a different
+  connection in the Connect screen stores the current account's state, loads
+  the other one's (empty if new), drops everything fetched for the old
+  account, and ignores replies still in flight for it; switching back
+  restores it. Refused while a push is running. A single-account (v1) file is
+  adopted by the first connection that opens it and rewritten as v2.
 - Pushed entries keep their Jira worklog id, are never re-pushed, and can be
   edited/deleted remotely (P1).
 - AC: kill the process mid-session; on restart all pending entries and the
@@ -247,11 +255,15 @@ Ordered by priority.
   - Typing in the search box filters the local list instantly.
   - After **300 ms** idle with ≥ 2 chars, a background Jira search runs:
     project-like input (`KAN`) → `project = KAN OR text ~ "KAN*"`;
-    key-like input (`KAN-1`) → `key = KAN-1 OR project = KAN`; anything else
-    → `text ~ "<q>*"`. Jira's text search never matches keys, so the project
-    clause is what makes typing a key prefix work. Unknown project → JQL
-    error → silent fallback to text search. Results ranked exact key →
-    key prefix → rest, top 5. Results appear in a
+    key-like input (`KAN-1`) → `GET /issue/KAN-1` for the exact key, in
+    parallel with `project = KAN ORDER BY updated DESC` (50) for keys starting
+    with it; anything else → `text ~ "<q>*"`. Jira's text search never matches
+    keys, and `key = …` inside JQL fails the whole query when that issue
+    doesn't exist (e.g. while still typing), hence the separate lookup; a 404
+    just means no exact hit. Unknown project → JQL error → the exact hit
+    alone, or else a silent fallback to text search. Results ranked exact key
+    → keys starting with the query in number order (`KAN-1`, `KAN-10`,
+    `KAN-11`, …, `KAN-100`) → rest, top 5. Results appear in a
     "jira" section below the local rows with a spinner while loading. Stale
     responses (older request id) are dropped. Same query is cached for the
     session. Esc clears the search.

@@ -89,7 +89,12 @@ Files:
 | what | where |
 |---|---|
 | config (mode 600) | `~/.config/jira-krub/config.toml` — `[connection]`, `[global]`, `[year.YYYY]` |
-| local state (staged entries, watchlist) | `~/.local/share/jira-krub/state.json` |
+| local state (staged entries, watchlist) | `~/.local/share/jira-krub/state.json` — kept separately per site + account |
+
+Staged entries and the watchlist belong to the connection they were made
+under. Saving a different connection (Settings → Jira connection…) switches
+to that account's own entries and watchlist, and switching back brings the
+first one's back.
 
 ## Screens
 
@@ -164,6 +169,10 @@ sub-task's ticket reads `KAN-12 → 15` (parent → child), and a `!` before it
 flags an entry whose time overlaps another.
 
 - Tickets: type to filter locally, Jira search after 300 ms for ≥ 2 chars.
+  A key (`KAN-12`) is looked up directly, so it is found however old it is,
+  followed by keys starting with it in number order (`KAN-1` → `KAN-1`,
+  `KAN-10`, `KAN-11`, …); `KAN` lists the project; anything else is a
+  text search.
   `Space` / double-click / drag stages 1h at 09:00 (both configurable),
   `Enter` opens the popup with start, duration, title and description,
   `w` toggles the watchlist.

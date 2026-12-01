@@ -77,8 +77,11 @@ pub trait UrlOpener: Send + Sync {
 }
 
 pub trait StateStore: Send + Sync {
-    fn load(&self) -> Result<Ledger>;
-    fn save(&self, ledger: &Ledger) -> Result<()>;
+    /// The ledger of one connection (`Credentials::profile_key`); empty
+    /// when that connection has none yet.
+    fn load(&self, profile: &str) -> Result<Ledger>;
+    /// Replace one connection's ledger, keeping every other one.
+    fn save(&self, profile: &str, ledger: &Ledger) -> Result<()>;
 }
 
 pub trait ConfigStore: Send + Sync {

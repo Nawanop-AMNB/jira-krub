@@ -3,19 +3,53 @@ use crate::domain::{Entry, EntryId, EntryState, Intent, IssueKey, Ledger, StartT
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 // ---- DTOs (persistence shape, decoupled from domain) --------------------
 
+/// v2: one `ProfileState` per connection (`Credentials::profile_key`), so
+/// staged entries and the watchlist never leak between accounts. A v1 file
+/// had a single top-level `entries` / `watchlist`; the first profile that
+/// loads it adopts that data, and the file is rewritten as v2 at once.
 #[derive(Serialize, Deserialize, Default)]
 struct StateFile {
     #[serde(default)]
     version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    profiles: BTreeMap<String, ProfileState>,
+    // ---- v1 (read only) ----
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entries: Vec<EntryDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    watchlist: Vec<WatchDto>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct ProfileState {
     #[serde(default)]
     entries: Vec<EntryDto>,
     #[serde(default)]
     watchlist: Vec<WatchDto>,
 }
+
+impl ProfileState {
+    fn of(ledger: &Ledger) -> Self {
+        Self {
+            entries: ledger.entries().iter().map(EntryDto::from).collect(),
+            watchlist: ledger.watchlist().iter().map(|w| WatchDto { key: w.as_str().to_string() }).collect(),
+        }
+    }
+
+    fn into_ledger(self) -> Ledger {
+        // Skip corrupt rows rather than refusing to start.
+        let entries = self.entries.into_iter().filter_map(|d| Entry::try_from(d).ok()).collect();
+        let watchlist = self.watchlist.into_iter().filter_map(|w| IssueKey::parse(&w.key).ok()).collect();
+        Ledger::new(entries, watchlist)
+    }
+}
+
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct EntryDto {
@@ -120,40 +154,56 @@ impl JsonStateStore {
     }
 }
 
-impl StateStore for JsonStateStore {
-    fn load(&self) -> Result<Ledger> {
+impl JsonStateStore {
+    fn read(&self) -> Result<StateFile> {
         if !self.path.exists() {
-            return Ok(Ledger::default());
+            return Ok(StateFile::default());
         }
         let raw = std::fs::read_to_string(&self.path).with_context(|| format!("read {}", self.path.display()))?;
-        let f: StateFile = serde_json::from_str(&raw).with_context(|| format!("parse {}", self.path.display()))?;
-        let mut entries = Vec::with_capacity(f.entries.len());
-        for d in f.entries {
-            // Skip corrupt rows rather than refusing to start.
-            if let Ok(e) = Entry::try_from(d) {
-                entries.push(e);
-            }
-        }
-        let watchlist = f
-            .watchlist
-            .into_iter()
-            .filter_map(|w| IssueKey::parse(&w.key).ok())
-            .collect();
-        Ok(Ledger::new(entries, watchlist))
+        serde_json::from_str(&raw).with_context(|| format!("parse {}", self.path.display()))
     }
 
-    fn save(&self, ledger: &Ledger) -> Result<()> {
-        let f = StateFile {
-            version: 1,
-            entries: ledger.entries().iter().map(EntryDto::from).collect(),
-            watchlist: ledger
-                .watchlist()
-                .iter()
-                .map(|w| WatchDto { key: w.as_str().to_string() })
-                .collect(),
-        };
+    fn write(&self, mut f: StateFile) -> Result<()> {
+        f.version = VERSION;
+        f.entries.clear();
+        f.watchlist.clear();
         let body = serde_json::to_vec_pretty(&f)?;
         super::paths::write_atomic(&self.path, &body, Some(0o600))
+    }
+}
+
+impl StateStore for JsonStateStore {
+    fn load(&self, profile: &str) -> Result<Ledger> {
+        let mut f = self.read()?;
+        if let Some(p) = f.profiles.remove(profile) {
+            return Ok(p.into_ledger());
+        }
+        let legacy = !f.entries.is_empty() || !f.watchlist.is_empty();
+        if f.profiles.is_empty() && legacy {
+            // v1 → v2: this connection inherits the single-account state, and
+            // is written down now so the next account starts empty.
+            let ledger = ProfileState { entries: std::mem::take(&mut f.entries), watchlist: std::mem::take(&mut f.watchlist) }.into_ledger();
+            f.profiles.insert(profile.to_string(), ProfileState::of(&ledger));
+            self.write(f)?;
+            return Ok(ledger);
+        }
+        Ok(Ledger::default())
+    }
+
+    fn save(&self, profile: &str, ledger: &Ledger) -> Result<()> {
+        // Keep every other account's state: read, replace this one, write.
+        let mut f = match self.read() {
+            Ok(f) => f,
+            Err(e) => {
+                // An unreadable file would otherwise block every save; keep a
+                // copy for the user and start a fresh one.
+                let backup = self.path.with_extension(format!("json.unreadable-{}", chrono::Local::now().format("%Y%m%d%H%M%S")));
+                std::fs::rename(&self.path, &backup).with_context(|| format!("{e:#}; and could not move it to {}", backup.display()))?;
+                StateFile::default()
+            }
+        };
+        f.profiles.insert(profile.to_string(), ProfileState::of(ledger));
+        self.write(f)
     }
 }
 
@@ -176,8 +226,8 @@ mod tests {
             state: EntryState::Failed { error: "boom".into(), intent: Intent::Update { worklog_id: "5".into() } },
         });
         l.watch(&IssueKey::parse("OPS-7").unwrap());
-        store.save(&l).unwrap();
-        let back = store.load().unwrap();
+        store.save("p", &l).unwrap();
+        let back = store.load("p").unwrap();
         assert_eq!(back, l);
         let _ = std::fs::remove_dir_all(dir);
     }
