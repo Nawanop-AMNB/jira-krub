@@ -1,4 +1,4 @@
-use super::model::{Action, Focus as F, Login, Model, TestState};
+use super::model::{Action, Focus as F, Login, Model, Target, TestState};
 use crate::application::use_cases::test_connection::{self, Outcome};
 use crate::application::{Config, Credentials};
 use crate::domain::{Deployment, SiteUrl};
@@ -47,6 +47,7 @@ fn open_field(m: &mut Model) {
         return;
     }
     m.backup = match m.focus {
+        F::Name => m.name.text().to_string(),
         F::Site => m.site.text().to_string(),
         F::User => m.user.text().to_string(),
         _ => m.token.text().to_string(),
@@ -156,37 +157,62 @@ fn save(app: &mut App) {
             return;
         }
     };
-    let config = match &app.config {
-        Some(c) => Config { credentials: creds.clone(), ..c.clone() },
-        None => Config::with_defaults(creds.clone()),
+    let Some(config) = next_config(app, creds) else { return };
+    let name = config.account.clone();
+    let (from_accounts, from_settings) = model(app).map(|m| (m.from_accounts, m.from_settings)).unwrap_or_default();
+    let switched = match app.apply_config(config) {
+        Ok(s) => s,
+        Err(e) => return app.set_error(e),
     };
-    if let Err(e) = app.deps.config_store.save(&config) {
-        app.set_error(format!("could not save config: {e}"));
-        return;
-    }
-    match (app.deps.gateway_factory)(&creds) {
-        Ok(g) => app.gateway = Some(g),
-        Err(e) => {
-            app.set_error(format!("gateway: {e}"));
-            return;
-        }
-    }
-    app.config = Some(config);
-    let had_profile = app.profile.is_some();
-    let switched = app.switch_profile() && had_profile;
-    let from_settings = model(app).is_some_and(|m| m.from_settings);
-    if from_settings {
+    if from_accounts {
+        app.go_accounts(from_settings);
+    } else if from_settings {
         app.go_settings();
     } else {
         app.set_main_tab(app.main_tab);
     }
     let who = app.config.as_ref().map(|c| c.credentials.who()).unwrap_or_default();
     app.set_status(if switched {
-        format!("switched to {who} — its own staged entries and watchlist")
+        format!("using \"{name}\" ({who}) — its own staged entries and watchlist")
     } else {
         format!("saved to {}", app.deps.config_store.location())
     });
-    app.start_sync();
+}
+
+/// The config `Save` writes for this form's target, or `None` (with the
+/// name field marked) when the account name is already taken.
+fn next_config(app: &mut App, creds: Credentials) -> Option<Config> {
+    let current = app.config.clone();
+    let m = model(app)?;
+    m.name_err = None;
+    let typed = m.name.text().trim().to_string();
+    let original = match (&m.target, &current) {
+        (Target::Edit(n), _) => Some(n.clone()),
+        (Target::Current, Some(c)) => Some(c.account.clone()),
+        _ => None,
+    };
+    let name = match (&current, typed.is_empty()) {
+        (_, false) => typed,
+        (Some(c), true) => original.clone().unwrap_or_else(|| c.new_account_name(&creds.site)),
+        (None, true) => crate::application::config::default_account_name(&creds.site, |_| false),
+    };
+    if current.as_ref().is_some_and(|c| c.name_taken(&name, original.as_deref())) {
+        m.name_err = Some(format!("\"{name}\" is taken"));
+        m.focus = F::Name;
+        return None;
+    }
+    Some(match (current, &m.target) {
+        (None, _) => Config { account: name, ..Config::with_defaults(creds) },
+        (Some(mut c), Target::Add) => {
+            c.add_and_use(name, creds);
+            c
+        }
+        (Some(mut c), _) => {
+            let old = original.unwrap_or_else(|| c.account.clone());
+            c.update_account(&old, name, creds);
+            c
+        }
+    })
 }
 
 pub fn on_tested(app: &mut App, creds: Credentials, outcome: Outcome) {
@@ -245,9 +271,11 @@ fn apply(app: &mut App, action: Action) {
     use Action::*;
     match action {
         Quit => {
-            // From Settings → back to Settings. From main (401) → main. First run → exit.
-            let from_settings = model(app).is_some_and(|m| m.from_settings);
-            if from_settings {
+            // From Accounts / Settings → back there. From main (401) → main. First run → exit.
+            let (from_accounts, from_settings) = model(app).map(|m| (m.from_accounts, m.from_settings)).unwrap_or_default();
+            if from_accounts {
+                app.go_accounts(from_settings);
+            } else if from_settings {
                 app.go_settings();
             } else if app.gateway.is_some() {
                 app.set_main_tab(app.main_tab);

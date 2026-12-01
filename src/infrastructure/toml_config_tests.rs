@@ -34,6 +34,8 @@ fn env_token_is_set() -> bool {
 
 fn config() -> Config {
     Config {
+        account: "acme".into(),
+        others: Vec::new(),
         credentials: Credentials {
             site: SiteUrl::parse("acme.atlassian.net").unwrap(),
             deployment: crate::domain::Deployment::Cloud,

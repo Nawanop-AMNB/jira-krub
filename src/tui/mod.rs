@@ -99,3 +99,5 @@ mod week_view_tests;
 mod day_off_tests;
 #[cfg(test)]
 mod connect_tests;
+#[cfg(test)]
+mod accounts_tests;

@@ -1,6 +1,6 @@
 use super::action::Action;
 use super::app::{App, MainTab, Overlay, Screen, StatusKind};
-use super::features::{connect, day, day_off, entry_form, settings, tasks, week};
+use super::features::{accounts, connect, day, day_off, entry_form, settings, tasks, week};
 use super::hit::HitRegistry;
 use super::theme;
 use super::widgets::tab_bar;
@@ -28,17 +28,18 @@ pub fn draw(frame: &mut Frame, app: &App, hits: &mut HitRegistry) {
 
     let hints = match &app.screen {
         Screen::Connect(m) => connect::view(frame, app, m, body, hits),
+        Screen::Accounts(m) => accounts::view(frame, app, m, body, hits),
         Screen::Settings(m) => settings::view(frame, app, m, body, hits),
         // The two main-screen tabs share a strip on the top row (R17).
         Screen::Week(m) => {
             let (strip, rest) = main_tab_strip(body);
             draw_main_tabs(frame, app, strip, hits);
-            week::view(frame, app, m, rest, hits)
+            with_accounts_hint(app, week::view(frame, app, m, rest, hits))
         }
         Screen::Tasks(m) => {
             let (strip, rest) = main_tab_strip(body);
             draw_main_tabs(frame, app, strip, hits);
-            tasks::view(frame, app, m, rest, hits)
+            with_accounts_hint(app, tasks::view(frame, app, m, rest, hits))
         }
         Screen::Day(m) => day::view(frame, app, m, body, hits),
     };
@@ -54,6 +55,21 @@ pub fn draw(frame: &mut Frame, app: &App, hits: &mut HitRegistry) {
     };
 
     draw_footer(frame, app, &hints, footer, hits);
+}
+
+/// Whether more than one Jira account is saved (so switching means something).
+fn several_accounts(app: &App) -> bool {
+    app.config.as_ref().is_some_and(|c| !c.others.is_empty())
+}
+
+/// `A accounts` before `, settings` on the main screen, once there is more
+/// than one account to switch between (the key works either way).
+fn with_accounts_hint(app: &App, mut hints: Vec<Hint>) -> Vec<Hint> {
+    if several_accounts(app) {
+        let at = hints.iter().position(|h| h.key == ",").unwrap_or(hints.len());
+        hints.insert(at, Hint::new("A", "accounts", Action::OpenAccounts));
+    }
+    hints
 }
 
 /// Splits the main screen into its tab row and the body of the open tab.
@@ -78,7 +94,11 @@ fn draw_main_tabs(frame: &mut Frame, app: &App, area: Rect, hits: &mut HitRegist
     } else if app.remote.offline {
         ("offline".to_string(), theme::bad())
     } else if !app.remote.display_name.is_empty() {
-        (app.remote.display_name.clone(), theme::dim())
+        // With several accounts saved, say which one this is.
+        match app.config.as_ref().filter(|_| several_accounts(app)) {
+            Some(c) => (format!("{} · {}", app.remote.display_name, c.account), theme::dim()),
+            None => (app.remote.display_name.clone(), theme::dim()),
+        }
     } else {
         return;
     };

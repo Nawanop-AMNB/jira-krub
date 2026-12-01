@@ -1,4 +1,4 @@
-use super::features::{connect, day, day_off, entry_form, settings, tasks, week};
+use super::features::{accounts, connect, day, day_off, entry_form, settings, tasks, week};
 use crate::domain::Week;
 use chrono::NaiveDate;
 
@@ -10,11 +10,14 @@ pub enum Action {
     ForceQuit,
     Refresh,
     OpenSettings,
+    /// `A` on the main screen: the saved Jira accounts.
+    OpenAccounts,
     /// `Tab` on the main screen: toggle Worklog ↔ My tasks.
     SwitchMainTab,
     /// Clicking a main-screen tab label.
     SetMainTab(crate::tui::app::MainTab),
     Connect(connect::Action),
+    Accounts(accounts::Action),
     Settings(settings::Action),
     Week(week::Action),
     Tasks(tasks::Action),

@@ -58,9 +58,11 @@ under a context path (`https://corp.com/jira`; a pasted
 
 `Test connection` calls `/myself`; `Save & start` writes the config and opens
 the main screen. `JIRA_API_TOKEN` in the environment overrides the saved token
-(API token, PAT or password, whichever the sign-in uses).
+of the account in use (API token, PAT or password, whichever the sign-in uses).
+The `Account` field names the connection; leave it empty to name it after the
+site (`acme.atlassian.net` → `acme`).
 
-What ends up in `[connection]`:
+What ends up in `[connection]` (plus `name = "…"`):
 
 ```toml
 # Jira Cloud
@@ -88,13 +90,47 @@ Files:
 
 | what | where |
 |---|---|
-| config (mode 600) | `~/.config/jira-krub/config.toml` — `[connection]`, `[global]`, `[year.YYYY]` |
+| config (mode 600) | `~/.config/jira-krub/config.toml` — `[connection]` (account in use), `[accounts.<name>]` (other saved accounts), `[global]`, `[year.YYYY]` |
 | local state (staged entries, watchlist) | `~/.local/share/jira-krub/state.json` — kept separately per site + account |
 
-Staged entries and the watchlist belong to the connection they were made
-under. Saving a different connection (Settings → Jira connection…) switches
-to that account's own entries and watchlist, and switching back brings the
-first one's back.
+### Several Jira accounts
+
+`A` on the main screen (or Settings → `Jira accounts…`) lists every saved
+account:
+
+```
+┌ jira-krub · accounts ──────────────────────────────────────────────────────┐
+│  ○ acme        acme.atlassian.net · me@example.com               Cloud       │
+│  ● corp-cloud  corp.atlassian.net · me@corp.com                  Cloud       │
+│ ▶○ onprem      jira.corp.com · personal access token             Server / DC │
+│                                                                              │
+│  [ Use ]  [ + Add ]  [ Edit ]  [ Delete ]                                    │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Enter use · a add · e edit · d delete · ↑↓ move · Esc back
+```
+
+`Enter` (or a double-click) switches to an account without retyping its
+token; `a` adds one through the connect form (tested before it is saved, then
+used); `e` edits one (renaming or new token) without switching to it; `d`
+deletes a saved account after a confirm, but not the one in use. Every account
+keeps its own staged entries and watchlist: switching brings that account's
+back, and the state file keeps a deleted account's data in case it is added
+again. With more than one account saved, the main screen shows the account
+name next to yours and the footer shows `A accounts`. Switching is refused
+while a push is running.
+
+```toml
+[connection]            # the account in use
+name = "corp-cloud"
+base_url = "https://corp.atlassian.net"
+…
+
+[accounts.onprem]       # every other saved account, same keys
+base_url = "https://jira.corp.com"
+deployment = "server"
+api_token = "…"
+account_id = "JIRAUSER10100"
+```
 
 ## Screens
 
@@ -204,7 +240,7 @@ so remaining estimates are never touched.
 ### Settings (`,`)
 
 `Tab` switches **Global** (hours per day, workdays, default start, quick-stage
-duration, history lookback, auto-watch, Jira connection) and **Year** (`[` `]`
+duration, history lookback, auto-watch, Jira accounts) and **Year** (`[` `]`
 or `←→` pick the year; target override, days off). `↑↓` walk fields,
 `Enter` opens a field, `Enter` commits, `Esc` reverts, `Ctrl+S` saves.
 

@@ -421,12 +421,7 @@ pub fn update(app: &mut App, action: Action) {
                         m.auto_watch = !m.auto_watch;
                         m.dirty = true;
                     }
-                    GlobalField::Connection => {
-                        let mut c = crate::tui::features::connect::Model::new(app.config.as_ref().map(|c| &c.credentials), None);
-                        c.from_settings = true;
-                        app.overlay = None;
-                        app.screen = Screen::Connect(c);
-                    }
+                    GlobalField::Connection => app.go_accounts(true),
                     GlobalField::Save => save(app),
                     GlobalField::Cancel => cancel(app),
                     _ => {

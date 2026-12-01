@@ -108,3 +108,58 @@ fn with_defaults_starts_from_the_global_defaults_and_no_years() {
     assert_eq!(c.global.default_start, StartTime::NINE);
     assert!(c.years.is_empty());
 }
+
+// ---- accounts ------------------------------------------------------------------
+
+fn creds_at(site: &str) -> Credentials {
+    Credentials { site: SiteUrl::parse(site).unwrap(), deployment: crate::domain::Deployment::Cloud, username: "u@x.com".into(), api_token: "t".into(), account_id: None }
+}
+
+#[test]
+fn default_names_come_from_the_site_and_stay_unique() {
+    use super::config::default_account_name;
+    assert_eq!(default_account_name(&SiteUrl::parse("acme.atlassian.net").unwrap(), |_| false), "acme");
+    assert_eq!(default_account_name(&SiteUrl::parse("https://jira.corp.com").unwrap(), |_| false), "corp");
+    assert_eq!(default_account_name(&SiteUrl::parse("https://corp.com/jira").unwrap(), |_| false), "corp");
+    assert_eq!(default_account_name(&SiteUrl::parse("acme.atlassian.net").unwrap(), |n| n == "acme" || n == "acme-2"), "acme-3");
+}
+
+#[test]
+fn switching_swaps_the_account_in_use_with_a_saved_one() {
+    let mut c = Config::with_defaults(creds_at("acme.atlassian.net"));
+    c.add_and_use("corp".into(), creds_at("https://jira.corp.com"));
+    assert_eq!(c.account, "corp");
+    assert_eq!(c.others.len(), 1);
+
+    assert!(c.switch_to("acme"));
+    assert_eq!(c.account, "acme");
+    assert_eq!(c.credentials.site.as_str(), "https://acme.atlassian.net");
+    assert_eq!(c.others.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["corp"]);
+    assert!(!c.switch_to("acme"), "already in use");
+    assert!(!c.switch_to("nope"));
+}
+
+#[test]
+fn names_are_unique_case_insensitively() {
+    let mut c = Config::with_defaults(creds_at("acme.atlassian.net"));
+    c.add_and_use("Corp".into(), creds_at("https://jira.corp.com"));
+    assert!(c.name_taken("corp", None));
+    assert!(c.name_taken("ACME", None));
+    assert!(!c.name_taken("corp", Some("Corp")), "renaming an account to itself is fine");
+    assert_eq!(c.new_account_name(&SiteUrl::parse("acme.atlassian.net").unwrap()), "acme-2");
+}
+
+#[test]
+fn updating_and_removing_accounts() {
+    let mut c = Config::with_defaults(creds_at("acme.atlassian.net"));
+    c.add_and_use("corp".into(), creds_at("https://jira.corp.com"));
+    c.update_account("acme", "acme-old".into(), creds_at("old.atlassian.net"));
+    assert_eq!(c.account, "corp", "editing a saved account doesn't switch to it");
+    assert_eq!(c.others[0].name, "acme-old");
+    c.update_account("corp", "corp2".into(), creds_at("https://jira2.corp.com"));
+    assert_eq!(c.account, "corp2");
+
+    assert!(!c.remove_account("corp2"), "the account in use can't be removed");
+    assert!(c.remove_account("acme-old"));
+    assert!(c.others.is_empty());
+}

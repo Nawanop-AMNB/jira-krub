@@ -1,4 +1,4 @@
-use crate::application::config::{GlobalSettings, Holiday, YearSettings};
+use crate::application::config::{Account, GlobalSettings, Holiday, YearSettings, default_account_name};
 use crate::application::{Config, ConfigStore, Credentials};
 use crate::domain::{Deployment, SiteUrl, StartTime, duration};
 use anyhow::{Context, Result};
@@ -9,9 +9,11 @@ use std::path::PathBuf;
 
 // ---- file shape -----------------------------------------------------------
 //
-// [connection]  base_url, deployment ("cloud" | "server"), email (Cloud) or
-//               username (Server / DC; absent = api_token is a PAT), api_token,
-//               account_id (who /myself said, recorded on test)
+// [connection]  the account in use: name, base_url, deployment ("cloud" |
+//               "server"), email (Cloud) or username (Server / DC; absent =
+//               api_token is a PAT), api_token, account_id (who /myself said,
+//               recorded on test)
+// [accounts.<name>]  every other saved account, same keys (no `name`)
 // [global]      hours_per_day, workdays, default_start_time, quick_stage,
 //               lookback_weeks, auto_watch, jql
 // [year.2026]   hours_per_day, holidays = [{ date, name }]
@@ -22,6 +24,10 @@ use std::path::PathBuf;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ConnectionFile {
+    /// The account's name; only on `[connection]` (in `[accounts]` it is the
+    /// table key). Absent before 0.7: derived from the site.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
     #[serde(default)]
     base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +82,8 @@ struct YearFile {
 struct ConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     connection: Option<ConnectionFile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accounts: BTreeMap<String, ConnectionFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     global: Option<GlobalFile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -111,6 +119,32 @@ fn workday_names(w: &[bool; 7]) -> Vec<String> {
     DAY_NAMES.iter().zip(w).filter(|(_, on)| **on).map(|(n, _)| n.to_string()).collect()
 }
 
+/// One connection's keys → credentials. `None` when it has no token yet.
+fn credentials_of(conn: ConnectionFile) -> Result<Option<Credentials>> {
+    let Some(api_token) = conn.api_token.filter(|t| !t.is_empty()) else { return Ok(None) };
+    let site = SiteUrl::parse(&conn.base_url)?;
+    let deployment = match conn.deployment.as_deref() {
+        Some(d) => Deployment::parse(d).with_context(|| format!("deployment '{d}': expected \"cloud\" or \"server\""))?,
+        None => site.likely_deployment(),
+    };
+    let username = [conn.username, conn.email].into_iter().find(|u| !u.trim().is_empty()).unwrap_or_default();
+    let account_id = conn.account_id.filter(|a| !a.trim().is_empty());
+    Ok(Some(Credentials { site, deployment, username, api_token, account_id }))
+}
+
+fn connection_file(c: &Credentials) -> ConnectionFile {
+    ConnectionFile {
+        name: String::new(),
+        base_url: c.site.as_str().to_string(),
+        deployment: Some(c.deployment.as_str().to_string()),
+        // Cloud keeps the `email` key so an older build can still read it.
+        email: if c.deployment == Deployment::Cloud { c.username.clone() } else { String::new() },
+        username: if c.deployment == Deployment::Server { c.username.clone() } else { String::new() },
+        account_id: c.account_id.clone(),
+        api_token: Some(c.api_token.clone()),
+    }
+}
+
 pub struct TomlConfigStore {
     path: PathBuf,
 }
@@ -133,18 +167,30 @@ impl ConfigStore for TomlConfigStore {
         let f: ConfigFile = toml::from_str(&raw).with_context(|| format!("parse {}", self.path.display()))?;
 
         // connection: new section, else legacy top-level
-        let conn = f.connection.unwrap_or_default();
-        let base_url = if conn.base_url.is_empty() { f.base_url.clone().unwrap_or_default() } else { conn.base_url };
-        let username = [conn.username, conn.email, f.email.clone().unwrap_or_default()].into_iter().find(|u| !u.trim().is_empty()).unwrap_or_default();
-        let file_token = conn.api_token.or(f.api_token);
-        let token = std::env::var("JIRA_API_TOKEN").ok().filter(|t| !t.is_empty()).or(file_token);
-        let Some(api_token) = token.filter(|t| !t.is_empty()) else {
+        let mut conn = f.connection.unwrap_or_default();
+        if conn.base_url.is_empty() {
+            conn.base_url = f.base_url.clone().unwrap_or_default();
+        }
+        if conn.username.trim().is_empty() && conn.email.trim().is_empty() {
+            conn.email = f.email.clone().unwrap_or_default();
+        }
+        // JIRA_API_TOKEN stands in for the token of the account in use only.
+        conn.api_token = std::env::var("JIRA_API_TOKEN").ok().filter(|t| !t.is_empty()).or(conn.api_token).or(f.api_token);
+        let name = conn.name.trim().to_string();
+        let Some(credentials) = credentials_of(conn).context("[connection]")? else {
             return Ok(None); // no token → needs the Connect screen
         };
-        let site = SiteUrl::parse(&base_url)?;
-        let deployment = match conn.deployment.as_deref() {
-            Some(d) => Deployment::parse(d).with_context(|| format!("deployment '{d}': expected \"cloud\" or \"server\""))?,
-            None => site.likely_deployment(),
+        let mut others = Vec::new();
+        for (other, cf) in f.accounts {
+            // An incomplete saved account is skipped, not fatal.
+            if let Some(c) = credentials_of(cf).with_context(|| format!("[accounts.{other}]"))? {
+                others.push(Account { name: other, credentials: c });
+            }
+        }
+        let account = if name.is_empty() {
+            default_account_name(&credentials.site, |n| others.iter().any(|a| a.name.eq_ignore_ascii_case(n)))
+        } else {
+            name
         };
 
         let g = f.global.unwrap_or_default();
@@ -178,7 +224,9 @@ impl ConfigStore for TomlConfigStore {
         }
 
         Ok(Some(Config {
-            credentials: Credentials { site, deployment, username, api_token, account_id: conn.account_id.filter(|a| !a.trim().is_empty()) },
+            account,
+            credentials,
+            others,
             global,
             years,
             jql: g.jql.or(f.jql).filter(|j| !j.trim().is_empty()),
@@ -187,15 +235,8 @@ impl ConfigStore for TomlConfigStore {
 
     fn save(&self, c: &Config) -> Result<()> {
         let f = ConfigFile {
-            connection: Some(ConnectionFile {
-                base_url: c.credentials.site.as_str().to_string(),
-                deployment: Some(c.credentials.deployment.as_str().to_string()),
-                // Cloud keeps the `email` key so an older build can still read it.
-                email: if c.credentials.deployment == Deployment::Cloud { c.credentials.username.clone() } else { String::new() },
-                username: if c.credentials.deployment == Deployment::Server { c.credentials.username.clone() } else { String::new() },
-                account_id: c.credentials.account_id.clone(),
-                api_token: Some(c.credentials.api_token.clone()),
-            }),
+            connection: Some(ConnectionFile { name: c.account.clone(), ..connection_file(&c.credentials) }),
+            accounts: c.others.iter().map(|a| (a.name.clone(), connection_file(&a.credentials))).collect(),
             global: Some(GlobalFile {
                 hours_per_day: Some(c.global.hours_per_day),
                 workdays: Some(workday_names(&c.global.workdays)),

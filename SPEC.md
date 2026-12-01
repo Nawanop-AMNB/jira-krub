@@ -236,8 +236,8 @@ Ordered by priority.
   with the watchlist; written atomically on every change.
 - **Per connection.** Entries and watchlist belong to one site + account
   (`profiles["<site>#<who>"]`, where `<who>` is the lower-cased email /
-  username, or `id:<account id from /myself>` for a PAT). Saving a different
-  connection in the Connect screen stores the current account's state, loads
+  username, or `id:<account id from /myself>` for a PAT). Switching to another
+  account (Accounts screen, R16) stores the current account's state, loads
   the other one's (empty if new), drops everything fetched for the old
   account, and ignores replies still in flight for it; switching back
   restores it. Refused while a push is running. A single-account (v1) file is
@@ -471,9 +471,32 @@ exactly one field is open for typing.
 
 **R16. Connect screen (rename of R0) and Settings**
 
-*Connect* = the R0 screen: site, email, token, test, save. Reached on first
-run, on 401 during sync, or from Settings → `Jira connection…`. Nothing
-else changes there.
+*Connect* = the R0 screen: account name, site, sign-in, user, token, test,
+save. Reached on first run, on 401 during sync (both: the account in use),
+or from Accounts → add / edit.
+
+*Accounts* = the saved Jira connections, from Settings → `Jira accounts…`
+or `A` on the main screen. One row per account, sorted by name: `●` marks
+the one in use, then name, `site · who`, `Cloud` / `Server / DC`.
+`Enter` / double-click / `[ Use ]` switches (no retyping: each account keeps
+its own token), saving the config, reconnecting, and swapping to that
+account's own ledger (R3) before syncing; refused during a push. `a` /
+`[ + Add ]` opens Connect for a new account, used once saved. `e` / `[ Edit ]`
+opens Connect prefilled for the selected account, saved without switching
+to it. `d` / `[ Delete ]` asks `[y/n]`, then forgets a saved account (its
+local state stays in `state.json`); the account in use can't be deleted.
+`Esc` returns to where Accounts was opened from; Connect opened from
+Accounts returns there.
+
+- Account name: unique, case-insensitive (`"X" is taken`). Empty = keep
+  the current name (edit / account in use) or one from the site's first
+  meaningful host label, made unique with `-2`, `-3`, …
+- Config: `[connection]` is the account in use (with `name`),
+  `[accounts.<name>]` every other one (same keys). A config without `name`
+  gets one from its site. A saved account without a token is skipped.
+  `JIRA_API_TOKEN` overrides only the account in use.
+- With more than one account saved, the main screen's top-right reads
+  `<display name> · <account>` and the footer adds `A accounts`.
 
 *Settings* = new screen, `,` from main. Two tabs; **`Tab`** (or click)
 switches Global ↔ Year. `↑`/`↓` walk fields down to `[ Save ] [ Cancel ]`;
@@ -492,7 +515,7 @@ arrows move the cursor instead. `Save` writes `config.toml`,
 | Quick-stage duration | 1h | `Space` / double-click / drag |
 | History lookback (weeks) | 3 | sync window |
 | Auto-watch staged-from-search | on | staging a Jira search result adds it to the watchlist |
-| `Jira connection…` | — | opens Connect, prefilled |
+| `Jira accounts…` | — | opens Accounts (shows `name · site · who (+N saved)`) |
 
 **Year tab** — `◀ ▶` pick the year (defaults to the visible week's year;
 years with no config show defaults).
@@ -526,8 +549,8 @@ AC:
 - Given workdays exclude Fri, then Fri shows blank like a weekend.
 - Given Settings changed and saved, then main re-renders immediately with
   the new targets without a re-sync; lookback changes trigger a re-sync.
-- Given `Jira connection…` then Connect opens prefilled; `Esc` returns to
-  Settings, not main.
+- Given `Jira accounts…` then Accounts opens; `Esc` returns to Settings,
+  not main (also from a Connect form opened there, via Accounts).
 
 Esc table addition: Settings → main (unsaved changes discarded, no prompt
 unless a field was edited — then `discard changes? [y/n]`).

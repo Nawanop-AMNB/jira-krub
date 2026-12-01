@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod day;
 pub mod day_off;
 pub mod entry_form;

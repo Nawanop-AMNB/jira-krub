@@ -1,9 +1,11 @@
-use crate::application::Credentials;
+use crate::application::{Config, Credentials};
 use crate::domain::{Deployment, SiteUrl};
 use crate::tui::widgets::TextInput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// The account's name (empty = keep it / derive one from the site).
+    Name,
     Site,
     /// The `Sign in ‹ … ›` selector (not a text field: ←/→, Enter or a
     /// click on an arrow cycles it).
@@ -16,14 +18,14 @@ pub enum Focus {
 }
 
 impl Focus {
-    pub const ORDER: [Focus; 7] = [Focus::Site, Focus::Login, Focus::User, Focus::Token, Focus::TestBtn, Focus::SaveBtn, Focus::QuitBtn];
+    pub const ORDER: [Focus; 8] = [Focus::Name, Focus::Site, Focus::Login, Focus::User, Focus::Token, Focus::TestBtn, Focus::SaveBtn, Focus::QuitBtn];
     fn step(self, delta: i32) -> Self {
         let n = Self::ORDER.len() as i32;
         let i = Self::ORDER.iter().position(|f| *f == self).unwrap_or(0) as i32;
         Self::ORDER[(i + delta).rem_euclid(n) as usize]
     }
     pub fn is_field(self) -> bool {
-        matches!(self, Focus::Site | Focus::User | Focus::Token)
+        matches!(self, Focus::Name | Focus::Site | Focus::User | Focus::Token)
     }
 }
 
@@ -88,8 +90,23 @@ pub enum TestState {
     Err(String),
 }
 
+/// What `Save` does with the tested connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// The account in use: first setup, a rejected token, or editing it.
+    Current,
+    /// A new saved account, used from now on.
+    Add,
+    /// The saved account with this name (in use or not), keeping which one
+    /// is in use.
+    Edit(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
+    pub target: Target,
+    pub name: TextInput,
+    pub name_err: Option<String>,
     pub site: TextInput,
     pub login: Login,
     /// The user picked `login` by hand: stop guessing it from the site.
@@ -109,8 +126,11 @@ pub struct Model {
     pub banner: Option<String>,
     pub save_after_test: bool,
     pub had_config: bool,
-    /// Opened from Settings → `Jira connection…`; Esc/Save return there.
+    /// Opened from Settings; Esc/Save return there (via Accounts when
+    /// `from_accounts`).
     pub from_settings: bool,
+    /// Opened from the Accounts screen (add / edit); Esc/Save return there.
+    pub from_accounts: bool,
     /// EDIT mode: the focused field is open for typing.
     pub editing: bool,
     /// Value to restore on Esc.
@@ -125,6 +145,9 @@ impl Model {
         };
         let focus = if existing.is_some() && banner.is_some() { Focus::Token } else { Focus::Site };
         Self {
+            target: Target::Current,
+            name: TextInput::default(),
+            name_err: None,
             site: TextInput::with(site),
             login,
             // A saved config already says which it is.
@@ -142,13 +165,34 @@ impl Model {
             save_after_test: false,
             had_config: existing.is_some(),
             from_settings: false,
+            from_accounts: false,
             editing: false,
             backup: String::new(),
         }
     }
 
+    /// The account in use (or first setup when there is no config yet).
+    pub fn current(config: Option<&Config>, banner: Option<String>) -> Self {
+        let mut m = Self::new(config.map(|c| &c.credentials), banner);
+        if let Some(c) = config {
+            m.name = TextInput::with(c.account.clone());
+        }
+        m
+    }
+
+    /// A blank form for a new saved account.
+    pub fn adding() -> Self {
+        Self { target: Target::Add, ..Self::new(None, None) }
+    }
+
+    /// A saved account's form, its token kept until retyped.
+    pub fn editing(name: &str, creds: &Credentials) -> Self {
+        Self { target: Target::Edit(name.to_string()), name: TextInput::with(name.to_string()), ..Self::new(Some(creds), None) }
+    }
+
     pub fn field_mut(&mut self) -> Option<&mut TextInput> {
         match self.focus {
+            Focus::Name => Some(&mut self.name),
             Focus::Site => Some(&mut self.site),
             Focus::User => Some(&mut self.user),
             Focus::Token => Some(&mut self.token),
