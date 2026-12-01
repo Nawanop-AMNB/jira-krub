@@ -1,14 +1,63 @@
 name: release
 
+# A release happens when `version` in Cargo.toml on `main` names a tag that
+# doesn't exist yet: merging a "Release x.y.z" commit is enough. The release
+# step creates the `vx.y.z` tag on that commit, so nobody has to push one.
+# Pushing a `v*` tag by hand still works, as long as it matches Cargo.toml.
+#
+# Tags and releases are made with GITHUB_TOKEN, so creating the tag here does
+# not start this workflow a second time.
+
 on:
   push:
+    branches: [main]
+    paths: [Cargo.toml]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        name: decide the tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::no version in Cargo.toml"
+            exit 1
+          fi
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+              exit 1
+            fi
+            release=true
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "$tag already exists; nothing to release"
+            release=false
+          else
+            echo "releasing $tag from $GITHUB_SHA"
+            release=true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -48,14 +97,17 @@ jobs:
           path: jira-krub-${{ matrix.target }}.tar.gz
 
   release:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+      # Creates the tag on this commit when it doesn't exist yet.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: artifacts/*.tar.gz
           generate_release_notes: true
