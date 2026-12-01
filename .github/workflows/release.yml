@@ -11,7 +11,9 @@ name: release
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml]
+    # The workflow itself too: changing it releases the current version if
+    # that has no tag yet (and is a no-op otherwise).
+    paths: [Cargo.toml, .github/workflows/release.yml]
     tags: ["v*"]
   workflow_dispatch:
 
