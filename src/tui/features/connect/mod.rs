@@ -7,6 +7,6 @@ mod view;
 
 pub use model::{Action, Model};
 #[cfg(test)]
-pub use model::{Focus, TestState};
+pub use model::{Focus, Login, TestState};
 pub use update::{keys, on_tested, update};
 pub use view::view;

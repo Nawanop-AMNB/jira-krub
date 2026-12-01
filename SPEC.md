@@ -111,7 +111,8 @@ Ordered by priority.
 - Shown when no config exists, or when startup auth returns 401/403
   (prefilled, with "token rejected"). Network failure on startup does **not**
   open setup; main opens in offline mode with last state.
-- Fields (`↑`/`↓` order): Jira site, Type, email / username, token; buttons
+- Fields (`↑`/`↓` order): Jira site, Sign in, email / username (hidden for a
+  PAT), token; buttons
   `[ Test connection ] [ Save & start ] [ Quit ]`. Enter on a field tests,
   on a button activates. Tab does nothing.
 - **Site**: free-form URL, custom domains allowed. Rules: must be `https://`
@@ -124,18 +125,21 @@ Ordered by priority.
   `https://corp.com/jira/browse/A-1` → `https://corp.com/jira`. Trailing slash
   stripped. Hint line shows `e.g. company.atlassian.net · jira.corp.com ·
   corp.com/jira`.
-- **Type**: `Jira Cloud | Server / Data Center` toggle (Enter / click flips,
-  walking the text fields skips it). Follows the site (`*.atlassian.net` →
-  Cloud, else Server, marked "(from site)") until flipped by hand; a saved
-  config keeps its own.
-- **Email / Username**: Cloud — basic `x@y.z` check. Server / DC — labelled
-  `Username`, any login name without spaces, or **empty** = the token is a
-  personal access token.
+- **Sign in**: one selector `‹ … ›` over three choices — `Jira Cloud · API
+  token`, `Server / DC · Personal access token`, `Server / DC · Username +
+  password`. ←/→ or Enter cycle it while focused (hint bar shows `←→
+  sign-in method`); clicking `‹` / the value / `›` cycles too; walking the
+  text fields skips it. Follows the site (`*.atlassian.net` → Cloud, else
+  Server PAT, marked "(from site)") until picked by hand; a saved config
+  keeps its own.
+- **Email / Username**: Cloud — `Email`, basic `x@y.z` check. Username +
+  password — `Username`, required, no spaces. PAT — row hidden (left blank so
+  the box keeps its height) and skipped by ↑/↓; a username typed under
+  another choice is kept in the form but not sent or saved.
 - **Token**: masked with `•`; paste supported (bracketed paste); `Ctrl+U`
-  clears; never echoed or logged. Label and hint follow the type: Cloud
-  `API token` + `id.atlassian.com/manage-profile/security/api-tokens`;
-  Server with no username `PAT` + where to make one; Server with a username
-  `Password`.
+  clears; never echoed or logged. Label and hint follow the choice: `API
+  token` + `id.atlassian.com/manage-profile/security/api-tokens`; `Token` +
+  `Jira → Profile → Personal Access Tokens → Create token`; `Password`.
 - **Auth on the wire**: Cloud — Basic `email:api_token`. Server / DC with no
   username — `Authorization: Bearer <PAT>`; with a username — Basic
   `username:password`.
@@ -143,7 +147,7 @@ Ordered by priority.
   Cloud, 2 on Server / DC). Result line: `✓ signed in as <displayName>` or
   `✗ 401 unauthorized — <check email and API token | personal access token
   rejected or expired | check username and password>` / `✗ site not found` /
-  `✗ 404 — …` (Cloud on a non-Atlassian host suggests switching Type) /
+  `✗ 404 — …` (Cloud on a non-Atlassian host suggests picking Server / DC) /
   `✗ network`. Offending field turns red.
 - **Save & start**: runs the test if not yet green; saves only on `✓`. Writes
   `~/.config/jira-krub/config.toml` with mode `600`, then enters main and

@@ -1,4 +1,4 @@
-use super::model::{Action, Focus as F, Model, TestState};
+use super::model::{Action, Focus as F, Login, Model, TestState};
 use crate::application::use_cases::test_connection::{self, Outcome};
 use crate::application::{Config, Credentials};
 use crate::domain::{Deployment, SiteUrl};
@@ -29,6 +29,9 @@ pub fn keys(m: &Model, key: &KeyEvent) -> Option<Global> {
     } else {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => Quit,
+            // On the sign-in row ←/→ change the choice instead of moving.
+            KeyCode::Right if m.focus == F::Login => Cycle(1),
+            KeyCode::Left if m.focus == F::Login => Cycle(-1),
             KeyCode::Down | KeyCode::Right => FocusNext,
             KeyCode::Up | KeyCode::Left => FocusPrev,
             KeyCode::Enter => Activate,
@@ -72,26 +75,33 @@ fn validate(m: &mut Model) -> Option<Credentials> {
             None
         }
     };
-    let deployment = m.deployment;
-    let username = m.user.text().trim().to_string();
-    // Cloud signs in with the account email. Server / DC takes any login
-    // name (often not an email at all), or none for a personal access token.
-    let user_ok = match deployment {
-        Deployment::Cloud => {
+    let login = m.login;
+    let deployment = login.deployment();
+    // Cloud signs in with the account email; Server / DC with any login name
+    // (often not an email at all), or none at all for a personal access token.
+    let username = if login.needs_user() { m.user.text().trim().to_string() } else { String::new() };
+    let user_err = match login {
+        Login::Cloud => {
             let parts: Vec<&str> = username.split('@').collect();
-            parts.len() == 2 && !parts[0].is_empty() && parts[1].contains('.') && !parts[1].starts_with('.')
+            let ok = parts.len() == 2 && !parts[0].is_empty() && parts[1].contains('.') && !parts[1].starts_with('.');
+            (!ok).then_some("enter a valid email")
         }
-        Deployment::Server => !username.chars().any(char::is_whitespace),
+        Login::ServerPassword if username.is_empty() => Some("username is required"),
+        Login::ServerPassword if username.chars().any(char::is_whitespace) => Some("no spaces in a username"),
+        Login::ServerPassword | Login::ServerPat => None,
     };
-    if !user_ok {
-        m.user_err = Some(match deployment {
-            Deployment::Cloud => "enter a valid email".into(),
-            Deployment::Server => "no spaces in a username".into(),
-        });
-    }
+    m.user_err = user_err.map(String::from);
+    let user_ok = user_err.is_none();
     let token = m.token_value();
     if token.trim().is_empty() {
-        m.token_err = Some(if m.uses_pat() { "personal access token is required".into() } else { "token is required".into() });
+        m.token_err = Some(
+            match login {
+                Login::Cloud => "API token is required",
+                Login::ServerPat => "personal access token is required",
+                Login::ServerPassword => "password is required",
+            }
+            .into(),
+        );
     }
     match (site, user_ok, m.token_err.is_none()) {
         (Some(site), true, true) => Some(Credentials { site, deployment, username, api_token: token }),
@@ -193,7 +203,7 @@ pub fn on_tested(app: &mut App, creds: Credentials, outcome: Outcome) {
             let (msg, err, focus) = match creds.deployment {
                 // A self-hosted Jira has no REST v3: the likeliest fix is the kind.
                 Deployment::Cloud if creds.site.likely_deployment() == Deployment::Server => {
-                    ("404 — no Jira Cloud API here; self-hosted? set Type to Server / Data Center", "not Jira Cloud", F::Kind)
+                    ("404 — no Jira Cloud API here; self-hosted? pick Server / DC in Sign in", "not Jira Cloud", F::Login)
                 }
                 Deployment::Cloud => ("404 — site reachable but not a Jira Cloud API, check URL", "not a Jira Cloud API", F::Site),
                 Deployment::Server => ("404 — no Jira REST API here; check the URL (and context path, e.g. /jira)", "no Jira REST API", F::Site),
@@ -215,7 +225,7 @@ pub fn update(app: &mut App, action: Action) {
     apply(app, action);
     // Typing the site keeps the Cloud / Server guess in step with it.
     if let Some(m) = model(app) {
-        m.guess_deployment();
+        m.guess_login();
     }
 }
 
@@ -238,9 +248,9 @@ fn apply(app: &mut App, action: Action) {
         Activate => {
             let focus = model(app).map(|m| m.focus);
             match focus {
-                Some(F::Kind) => {
+                Some(F::Login) => {
                     if let Some(m) = model(app) {
-                        m.toggle_deployment();
+                        m.cycle_login(1);
                     }
                 }
                 Some(F::SaveBtn) => save(app),
@@ -257,10 +267,11 @@ fn apply(app: &mut App, action: Action) {
         Commit(delta) => {
             let Some(m) = model(app) else { return };
             m.editing = false;
-            m.focus = if delta < 0 { m.focus.prev() } else { m.focus.next() };
-            // The kind toggle isn't typed into: walk past it.
-            if m.focus == F::Kind {
-                m.focus = if delta < 0 { m.focus.prev() } else { m.focus.next() };
+            let step = if delta < 0 { -1 } else { 1 };
+            m.focus = m.step_focus(m.focus, step);
+            // The sign-in selector isn't typed into: walk past it.
+            if m.focus == F::Login {
+                m.focus = m.step_focus(m.focus, step);
             }
             // walking forward through the fields keeps typing; buttons stop the walk
             if delta > 0 && m.focus.is_field() {
@@ -282,17 +293,18 @@ fn apply(app: &mut App, action: Action) {
         other => {
             let Some(m) = model(app) else { return };
             match other {
-                FocusNext => m.focus = m.focus.next(),
-                FocusPrev => m.focus = m.focus.prev(),
-                // click = focus and open (click is Enter); on the kind, flip it
+                FocusNext => m.focus = m.step_focus(m.focus, 1),
+                FocusPrev => m.focus = m.step_focus(m.focus, -1),
+                Cycle(delta) => {
+                    m.editing = false;
+                    m.focus = F::Login;
+                    m.cycle_login(delta);
+                }
+                // click = focus and open (click is Enter)
                 Focus(f) => {
                     m.editing = false;
                     m.focus = f;
-                    if f == F::Kind {
-                        m.toggle_deployment();
-                    } else {
-                        open_field(m);
-                    }
+                    open_field(m);
                 }
                 ClearField => {
                     if m.focus == self::F::Token {

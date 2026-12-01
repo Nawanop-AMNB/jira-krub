@@ -5,8 +5,9 @@ use crate::tui::widgets::TextInput;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Site,
-    /// Cloud / Server toggle (not a text field: Enter or a click flips it).
-    Kind,
+    /// The `Sign in ‹ … ›` selector (not a text field: ←/→, Enter or a
+    /// click on an arrow cycles it).
+    Login,
     User,
     Token,
     TestBtn,
@@ -15,17 +16,66 @@ pub enum Focus {
 }
 
 impl Focus {
-    pub const ORDER: [Focus; 7] = [Focus::Site, Focus::Kind, Focus::User, Focus::Token, Focus::TestBtn, Focus::SaveBtn, Focus::QuitBtn];
-    pub fn next(self) -> Self {
-        let i = Self::ORDER.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ORDER[(i + 1) % Self::ORDER.len()]
-    }
-    pub fn prev(self) -> Self {
-        let i = Self::ORDER.iter().position(|f| *f == self).unwrap_or(0);
-        Self::ORDER[(i + Self::ORDER.len() - 1) % Self::ORDER.len()]
+    pub const ORDER: [Focus; 7] = [Focus::Site, Focus::Login, Focus::User, Focus::Token, Focus::TestBtn, Focus::SaveBtn, Focus::QuitBtn];
+    fn step(self, delta: i32) -> Self {
+        let n = Self::ORDER.len() as i32;
+        let i = Self::ORDER.iter().position(|f| *f == self).unwrap_or(0) as i32;
+        Self::ORDER[(i + delta).rem_euclid(n) as usize]
     }
     pub fn is_field(self) -> bool {
         matches!(self, Focus::Site | Focus::User | Focus::Token)
+    }
+}
+
+/// How to sign in: the product and the credential in one choice, so the form
+/// only ever shows the fields that choice needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    /// Jira Cloud: email + API token.
+    Cloud,
+    /// Server / Data Center: personal access token alone (Bearer).
+    ServerPat,
+    /// Server / Data Center: username + password (Basic).
+    ServerPassword,
+}
+
+impl Login {
+    pub const ALL: [Login; 3] = [Login::Cloud, Login::ServerPat, Login::ServerPassword];
+
+    pub fn deployment(self) -> Deployment {
+        match self {
+            Login::Cloud => Deployment::Cloud,
+            Login::ServerPat | Login::ServerPassword => Deployment::Server,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Login::Cloud => "Jira Cloud · API token",
+            Login::ServerPat => "Server / DC · Personal access token",
+            Login::ServerPassword => "Server / DC · Username + password",
+        }
+    }
+
+    /// Next / previous choice, wrapping.
+    pub fn cycled(self, delta: i32) -> Self {
+        let n = Self::ALL.len() as i32;
+        let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0) as i32;
+        Self::ALL[(i + delta).rem_euclid(n) as usize]
+    }
+
+    /// What a saved connection was made with.
+    pub fn of(c: &Credentials) -> Self {
+        match c.deployment {
+            Deployment::Cloud => Login::Cloud,
+            Deployment::Server if c.uses_bearer() => Login::ServerPat,
+            Deployment::Server => Login::ServerPassword,
+        }
+    }
+
+    /// Whether the form shows the email / username row at all.
+    pub fn needs_user(self) -> bool {
+        self != Login::ServerPat
     }
 }
 
@@ -40,10 +90,11 @@ pub enum TestState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub site: TextInput,
-    pub deployment: Deployment,
-    /// The user flipped `deployment` by hand: stop guessing it from the site.
-    pub deployment_manual: bool,
-    /// Cloud: email. Server / DC: username, empty for a personal access token.
+    pub login: Login,
+    /// The user picked `login` by hand: stop guessing it from the site.
+    pub login_manual: bool,
+    /// Cloud: email. Server / DC with a password: username. Hidden (and
+    /// ignored, but kept for switching back) for a personal access token.
     pub user: TextInput,
     pub token: TextInput,
     /// True when editing an existing config: token field shows •••• until retyped.
@@ -67,16 +118,16 @@ pub struct Model {
 
 impl Model {
     pub fn new(existing: Option<&Credentials>, banner: Option<String>) -> Self {
-        let (site, deployment, user, kept) = match existing {
-            Some(c) => (c.site.as_str().to_string(), c.deployment, c.username.clone(), Some(c.api_token.clone())),
-            None => (String::new(), Deployment::Cloud, String::new(), None),
+        let (site, login, user, kept) = match existing {
+            Some(c) => (c.site.as_str().to_string(), Login::of(c), c.username.clone(), Some(c.api_token.clone())),
+            None => (String::new(), Login::Cloud, String::new(), None),
         };
         let focus = if existing.is_some() && banner.is_some() { Focus::Token } else { Focus::Site };
         Self {
             site: TextInput::with(site),
-            deployment,
+            login,
             // A saved config already says which it is.
-            deployment_manual: existing.is_some(),
+            login_manual: existing.is_some(),
             user: TextInput::with(user),
             token: TextInput::default(),
             token_kept: kept.is_some() && banner.is_none(),
@@ -104,27 +155,35 @@ impl Model {
         }
     }
 
-    /// Follow the site's host (`*.atlassian.net` = Cloud, else Server) until
-    /// the user picks a kind by hand.
-    pub fn guess_deployment(&mut self) {
-        if self.deployment_manual {
+    /// Follow the site's host until the user picks a sign-in by hand:
+    /// `*.atlassian.net` = Cloud, anything else = Server / DC with a PAT.
+    pub fn guess_login(&mut self) {
+        if self.login_manual {
             return;
         }
         if let Ok(site) = SiteUrl::parse(self.site.text()) {
-            self.deployment = site.likely_deployment();
+            self.login = match site.likely_deployment() {
+                Deployment::Cloud => Login::Cloud,
+                Deployment::Server => Login::ServerPat,
+            };
         }
     }
 
-    pub fn toggle_deployment(&mut self) {
-        self.deployment = self.deployment.toggled();
-        self.deployment_manual = true;
+    pub fn cycle_login(&mut self, delta: i32) {
+        self.login = self.login.cycled(delta);
+        self.login_manual = true;
         self.user_err = None;
+        self.token_err = None;
         self.test = TestState::Idle;
     }
 
-    /// Server / DC with the username left empty: the token is a PAT.
-    pub fn uses_pat(&self) -> bool {
-        self.deployment == Deployment::Server && self.user.text().trim().is_empty()
+    /// Focus order with the hidden username row left out.
+    pub fn step_focus(&self, from: Focus, delta: i32) -> Focus {
+        let mut f = from.step(delta);
+        if f == Focus::User && !self.login.needs_user() {
+            f = f.step(delta);
+        }
+        f
     }
 
     /// Effective token: typed, or the kept one.
@@ -159,6 +218,8 @@ pub enum Action {
     Commit(i32),
     /// Esc in EDIT: restore the field, back to NAV.
     Revert,
+    /// Move the `Sign in` choice by delta (←/→ on that row, or its arrows).
+    Cycle(i32),
     Test,
     Save,
     Quit,

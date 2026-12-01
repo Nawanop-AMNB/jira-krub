@@ -39,20 +39,6 @@ impl Deployment {
             _ => None,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Deployment::Cloud => "Jira Cloud",
-            Deployment::Server => "Server / Data Center",
-        }
-    }
-
-    pub fn toggled(self) -> Self {
-        match self {
-            Deployment::Cloud => Deployment::Server,
-            Deployment::Server => Deployment::Cloud,
-        }
-    }
 }
 
 /// First path segments of Jira's own pages; everything from here on is a

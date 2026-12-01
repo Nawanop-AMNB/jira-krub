@@ -40,18 +40,20 @@ resumes where you were. Add `-s -- --purge` after `sh` to delete the config
 jrk
 ```
 
-The connect screen asks for the Jira site and the kind of Jira. The kind is
-picked from the site for you (`*.atlassian.net` = Cloud, anything else =
-Server / Data Center); Enter or a click on `Type` flips it.
+The connect screen asks for the Jira site and how to sign in. `Sign in
+‹ … ›` is picked from the site for you (`*.atlassian.net` = Cloud, anything
+else = Server / DC with a personal access token); ←/→ (or a click on it)
+cycles it, and the form shows only the fields that choice needs:
 
-- **Jira Cloud**: `https://company.atlassian.net`, your email and an API token
-  (https://id.atlassian.com/manage-profile/security/api-tokens).
-- **Jira Server / Data Center (on-prem)**: the site on its own subdomain
-  (`https://jira.corp.com`) or under a context path (`https://corp.com/jira`;
-  a pasted `…/jira/browse/OPS-1` keeps `/jira`). Leave **Username empty** and
-  paste a **personal access token** (Jira → Profile → Personal Access Tokens;
-  sent as `Authorization: Bearer`), or fill in your username (not necessarily
-  an email) and password.
+| Sign in | Fields |
+|---|---|
+| Jira Cloud · API token | email + API token (https://id.atlassian.com/manage-profile/security/api-tokens) |
+| Server / DC · Personal access token | token only (Jira → Profile → Personal Access Tokens; sent as `Authorization: Bearer`) |
+| Server / DC · Username + password | your Jira login (not necessarily an email) + password |
+
+A self-hosted site can be on its own subdomain (`https://jira.corp.com`) or
+under a context path (`https://corp.com/jira`; a pasted
+`…/jira/browse/OPS-1` keeps `/jira`).
 
 `Test connection` calls `/myself`; `Save & start` writes the config and opens
 the main screen. `JIRA_API_TOKEN` in the environment overrides the saved token.

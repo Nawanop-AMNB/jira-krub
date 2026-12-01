@@ -1,6 +1,5 @@
-use super::model::{Action, Focus, Model, TestState};
+use super::model::{Action, Focus, Login, Model, TestState};
 use crate::tui::action::Action as Global;
-use crate::domain::Deployment;
 use crate::tui::app::App;
 use crate::tui::hit::{HitArea, HitRegistry};
 use crate::tui::theme;
@@ -31,19 +30,21 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
     y = field(frame, hits, inner, y, "Jira site", &m.site, (m.focus == Focus::Site, ed), Focus::Site, false, "https://company.atlassian.net", m.site_err.as_deref());
     hint_line(frame, inner, y, "e.g. company.atlassian.net · jira.corp.com · corp.com/jira");
     y += 1;
-    y = kind_row(frame, hits, inner, y, m);
-    let server = m.deployment == Deployment::Server;
-    let (user_label, user_placeholder) = if server { ("Username", "empty = personal access token") } else { ("Email", "you@company.com") };
-    y = field(frame, hits, inner, y, user_label, &m.user, (m.focus == Focus::User, ed), Focus::User, false, user_placeholder, m.user_err.as_deref());
-    let (token_label, token_hint) = match (server, m.uses_pat()) {
-        (false, _) => ("API token", TOKEN_URL),
-        (true, true) => ("PAT", "make one in Jira → Profile → Personal Access Tokens"),
-        (true, false) => ("Password", "or leave Username empty and paste a personal access token"),
+    y = login_row(frame, hits, inner, y, m);
+    // Only the fields the chosen sign-in needs; a PAT has no username row,
+    // and its slot stays blank so the box doesn't jump when cycling.
+    let (user_label, user_placeholder, token_label, token_placeholder, token_hint) = match m.login {
+        Login::Cloud => ("Email", "you@company.com", "API token", "paste token", TOKEN_URL),
+        Login::ServerPat => ("", "", "Token", "paste personal access token", "Jira → Profile → Personal Access Tokens → Create token"),
+        Login::ServerPassword => ("Username", "your Jira login, e.g. jdoe", "Password", "password", "the one you sign in to Jira with"),
     };
-    let token_placeholder = if m.token_kept { "•••••••••••••••• (kept, type to replace)" } else if server && !m.uses_pat() { "password" } else { "paste token" };
+    if m.login.needs_user() {
+        y = field(frame, hits, inner, y, user_label, &m.user, (m.focus == Focus::User, ed), Focus::User, false, user_placeholder, m.user_err.as_deref());
+    }
+    let token_placeholder = if m.token_kept { "•••••••••••••••• (kept, type to replace)" } else { token_placeholder };
     y = field(frame, hits, inner, y, token_label, &m.token, (m.focus == Focus::Token, ed), Focus::Token, true, token_placeholder, m.token_err.as_deref());
     hint_line(frame, inner, y, token_hint);
-    y += 2;
+    y += if m.login.needs_user() { 2 } else { 3 };
 
     let (text, style) = match &m.test {
         TestState::Idle => (String::from("  not tested yet"), theme::dim()),
@@ -68,6 +69,13 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
         return vec![
             Hint::new("Enter", "next field", Global::Connect(Action::Commit(1))),
             Hint::new("Esc", "revert", Global::Connect(Action::Revert)),
+        ];
+    }
+    if m.focus == Focus::Login {
+        return vec![
+            Hint::new("←→", "sign-in method", Global::Connect(Action::Cycle(1))),
+            Hint::new("↑↓", "field", Global::Connect(Action::FocusNext)),
+            Hint::new("Esc", if app.gateway.is_some() { "back" } else { "quit" }, Global::Connect(Action::Quit)),
         ];
     }
     vec![
@@ -121,29 +129,31 @@ fn field(
     y + 1
 }
 
-/// `Type  ( Jira Cloud | Server / Data Center )`: Enter or a click flips it.
-fn kind_row(frame: &mut Frame, hits: &mut HitRegistry, inner: Rect, y: u16, m: &Model) -> u16 {
-    let focused = m.focus == Focus::Kind;
+/// `Sign in    ‹ Server / DC · Personal access token ›`. Each arrow is its
+/// own click target; ←/→ (or Enter) cycle it while it has focus.
+fn login_row(frame: &mut Frame, hits: &mut HitRegistry, inner: Rect, y: u16, m: &Model) -> u16 {
+    use ratatui::style::Modifier;
+    let focused = m.focus == Focus::Login;
     let label_style = if focused { theme::accent() } else { theme::dim() };
-    let mut spans = vec![Span::styled(format!("  {:<11}", "Type"), label_style)];
-    for (i, d) in [Deployment::Cloud, Deployment::Server].into_iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(" | ", theme::dim()));
-        }
-        let on = d == m.deployment;
-        let style = match (on, focused) {
-            (true, true) => theme::accent().add_modifier(ratatui::style::Modifier::BOLD | ratatui::style::Modifier::REVERSED),
-            (true, false) => theme::accent().add_modifier(ratatui::style::Modifier::BOLD),
-            (false, _) => theme::dim(),
-        };
-        spans.push(Span::styled(format!("{} {}", if on { "●" } else { "○" }, d.label()), style));
-    }
-    if !m.deployment_manual {
+    frame.render_widget(Paragraph::new(Span::styled(format!("  {:<11}", "Sign in"), label_style)), Rect { x: inner.x, y, width: 13, height: 1 });
+
+    let arrow_style = if focused { theme::accent() } else { theme::dim() };
+    let value_style = if focused { theme::accent().add_modifier(Modifier::BOLD | Modifier::REVERSED) } else { theme::accent().add_modifier(Modifier::BOLD) };
+    let value = format!(" {} ", m.login.label());
+    let value_w = value.chars().count() as u16;
+    let left = inner.x + 12;
+    let mid = left + 1;
+    let right = mid + value_w;
+    let mut spans = vec![Span::styled("‹", arrow_style), Span::styled(value, value_style), Span::styled("›", arrow_style)];
+    if !m.login_manual {
         spans.push(Span::styled("  (from site)", theme::dim()));
     }
-    let rect = Rect { x: inner.x, y, width: inner.width, height: 1 };
-    frame.render_widget(Paragraph::new(Line::from(spans)), rect);
-    hits.add(HitArea { rect, click: Some(Global::Connect(Action::Focus(Focus::Kind))), ..Default::default() });
+    frame.render_widget(Paragraph::new(Line::from(spans)), Rect { x: left, y, width: (inner.x + inner.width).saturating_sub(left), height: 1 });
+
+    hits.add(HitArea { rect: Rect { x: inner.x, y, width: 12, height: 1 }, click: Some(Global::Connect(Action::Focus(Focus::Login))), ..Default::default() });
+    hits.add(HitArea { rect: Rect { x: left, y, width: 1, height: 1 }, click: Some(Global::Connect(Action::Cycle(-1))), ..Default::default() });
+    hits.add(HitArea { rect: Rect { x: mid, y, width: value_w, height: 1 }, click: Some(Global::Connect(Action::Cycle(1))), ..Default::default() });
+    hits.add(HitArea { rect: Rect { x: right, y, width: 1, height: 1 }, click: Some(Global::Connect(Action::Cycle(1))), ..Default::default() });
     y + 1
 }
 
