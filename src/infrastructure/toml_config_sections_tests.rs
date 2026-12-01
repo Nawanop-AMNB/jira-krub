@@ -117,7 +117,7 @@ fn the_connection_section_wins_over_the_legacy_top_level_keys() {
     .unwrap();
     let cfg = TomlConfigStore::at(path).load().unwrap().expect("loads");
     assert_eq!(cfg.credentials.site.as_str(), "https://acme.atlassian.net");
-    assert_eq!(cfg.credentials.email, "new@example.com");
+    assert_eq!(cfg.credentials.username, "new@example.com");
     assert_eq!(cfg.credentials.api_token, "new-tok");
 }
 
@@ -138,7 +138,8 @@ fn years_with_empty_settings_are_not_written_on_save() {
     let path = dir.file("config.toml");
     let mut cfg = Config::with_defaults(Credentials {
         site: SiteUrl::parse("https://acme.atlassian.net").unwrap(),
-        email: "me@example.com".into(),
+        deployment: crate::domain::Deployment::Cloud,
+        username: "me@example.com".into(),
         api_token: "tok".into(),
     });
     cfg.global.default_start = StartTime::parse("09:00").unwrap();
@@ -154,4 +155,84 @@ fn years_with_empty_settings_are_not_written_on_save() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("[year.2026]"), "{text}");
     assert!(!text.contains("[year.2025]"), "an empty year is not written: {text}");
+}
+
+/// Load a file whose whole body is `body` (no `[connection]` prepended).
+fn load_raw(dir: &TempDir, body: &str) -> anyhow::Result<Option<Config>> {
+    let path = dir.file("config.toml");
+    std::fs::write(&path, body).unwrap();
+    TomlConfigStore::at(path).load()
+}
+
+#[test]
+fn a_pre_0_6_file_infers_the_deployment_from_the_host() {
+    if env_token_is_set() {
+        return;
+    }
+    let dir = TempDir::new("infer-cloud");
+    let cfg = load_raw(&dir, CONNECTION).unwrap().expect("loads");
+    assert_eq!(cfg.credentials.deployment, crate::domain::Deployment::Cloud);
+    assert_eq!(cfg.credentials.username, "me@example.com", "the old `email` key is the username");
+
+    let dir = TempDir::new("infer-server");
+    let cfg = load_raw(&dir, "[connection]\nbase_url = \"https://jira.corp.com\"\nemail = \"jdoe\"\napi_token = \"tok\"\n").unwrap().expect("loads");
+    assert_eq!(cfg.credentials.deployment, crate::domain::Deployment::Server);
+}
+
+#[test]
+fn a_server_pat_connection_round_trips_without_a_username() {
+    if env_token_is_set() {
+        return;
+    }
+    let dir = TempDir::new("server-pat");
+    let path = dir.file("config.toml");
+    let creds = Credentials {
+        site: SiteUrl::parse("https://corp.com/jira").unwrap(),
+        deployment: crate::domain::Deployment::Server,
+        username: String::new(),
+        api_token: "pat-123".into(),
+    };
+    let store = TomlConfigStore::at(path.clone());
+    store.save(&Config::with_defaults(creds.clone())).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("deployment = \"server\""), "{text}");
+    assert!(text.contains("base_url = \"https://corp.com/jira\""), "{text}");
+    assert!(!text.contains("email"), "no empty email key: {text}");
+    assert!(!text.contains("username"), "no empty username key: {text}");
+    let back = store.load().unwrap().expect("loads");
+    assert_eq!(back.credentials, creds);
+    assert!(back.credentials.uses_bearer());
+}
+
+#[test]
+fn a_server_username_is_written_under_username_and_cloud_keeps_email() {
+    if env_token_is_set() {
+        return;
+    }
+    let dir = TempDir::new("server-user");
+    let path = dir.file("config.toml");
+    let store = TomlConfigStore::at(path.clone());
+    let server = Credentials {
+        site: SiteUrl::parse("https://jira.corp.com").unwrap(),
+        deployment: crate::domain::Deployment::Server,
+        username: "jdoe".into(),
+        api_token: "pw".into(),
+    };
+    store.save(&Config::with_defaults(server.clone())).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("username = \"jdoe\""), "{text}");
+    assert_eq!(store.load().unwrap().unwrap().credentials, server);
+
+    let cloud = Credentials { site: SiteUrl::parse("acme.atlassian.net").unwrap(), deployment: crate::domain::Deployment::Cloud, username: "me@example.com".into(), api_token: "t".into() };
+    store.save(&Config::with_defaults(cloud.clone())).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("email = \"me@example.com\"") && text.contains("deployment = \"cloud\""), "{text}");
+    assert_eq!(store.load().unwrap().unwrap().credentials, cloud);
+}
+
+#[test]
+fn an_unknown_deployment_fails_the_load() {
+    let dir = TempDir::new("bad-deployment");
+    let err = load_raw(&dir, "[connection]\nbase_url = \"https://jira.corp.com\"\ndeployment = \"mainframe\"\napi_token = \"tok\"\n").unwrap_err();
+    assert!(format!("{err:#}").contains("mainframe"), "{err:#}");
 }

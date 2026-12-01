@@ -1,4 +1,4 @@
-use crate::domain::{SiteUrl, StartTime, WorkCalendar};
+use crate::domain::{Deployment, SiteUrl, StartTime, WorkCalendar};
 use crate::domain::calendar::MON_TO_FRI;
 use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeMap;
@@ -6,8 +6,26 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credentials {
     pub site: SiteUrl,
-    pub email: String,
+    pub deployment: Deployment,
+    /// Cloud: the account email. Server / Data Center: the login name, or
+    /// empty when `api_token` is a personal access token (sent as Bearer —
+    /// the token alone says who you are).
+    pub username: String,
+    /// Cloud: API token. Server / Data Center: PAT, or the password when
+    /// `username` is set.
     pub api_token: String,
+}
+
+impl Credentials {
+    /// Server / Data Center with no username: the token is a PAT.
+    pub fn uses_bearer(&self) -> bool {
+        self.deployment == Deployment::Server && self.username.trim().is_empty()
+    }
+
+    /// Who this connects as, for the Settings screen.
+    pub fn who(&self) -> String {
+        if self.uses_bearer() { "personal access token".to_string() } else { self.username.clone() }
+    }
 }
 
 /// Settings that apply to every year.
@@ -120,7 +138,8 @@ mod tests {
     fn cfg() -> Config {
         Config::with_defaults(Credentials {
             site: SiteUrl::parse("https://acme.atlassian.net").unwrap(),
-            email: "me@example.com".into(),
+            deployment: crate::domain::Deployment::Cloud,
+            username: "me@example.com".into(),
             api_token: "tok".into(),
         })
     }

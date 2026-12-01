@@ -2,7 +2,7 @@
 
 A terminal app for the daily Jira worklog chore.
 
-Every workday has to end with 8h logged in Jira Cloud. Doing that through the
+Every workday has to end with 8h logged in Jira. Doing that through the
 web dialog, ticket by ticket, is slow and easy to forget. jira-krub keeps the
 whole routine in one keyboard-driven screen: see which days are short, stage
 entries through the day, push them in one batch, and jump to the tickets
@@ -40,9 +40,19 @@ resumes where you were. Add `-s -- --purge` after `sh` to delete the config
 jrk
 ```
 
-The connect screen asks for the Jira site (`https://company.atlassian.net`,
-custom domains fine), your email and an API token
-(https://id.atlassian.com/manage-profile/security/api-tokens).
+The connect screen asks for the Jira site and the kind of Jira. The kind is
+picked from the site for you (`*.atlassian.net` = Cloud, anything else =
+Server / Data Center); Enter or a click on `Type` flips it.
+
+- **Jira Cloud**: `https://company.atlassian.net`, your email and an API token
+  (https://id.atlassian.com/manage-profile/security/api-tokens).
+- **Jira Server / Data Center (on-prem)**: the site on its own subdomain
+  (`https://jira.corp.com`) or under a context path (`https://corp.com/jira`;
+  a pasted `…/jira/browse/OPS-1` keeps `/jira`). Leave **Username empty** and
+  paste a **personal access token** (Jira → Profile → Personal Access Tokens;
+  sent as `Authorization: Bearer`), or fill in your username (not necessarily
+  an email) and password.
+
 `Test connection` calls `/myself`; `Save & start` writes the config and opens
 the main screen. `JIRA_API_TOKEN` in the environment overrides the saved token.
 

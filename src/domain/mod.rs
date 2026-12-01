@@ -14,7 +14,7 @@ pub use calendar::WorkCalendar;
 pub use entry::{Entry, EntryId, EntryState, Intent};
 pub use issue::{EPOCH, Head, Issue, IssueKey, Nested, ParentRef, StatusCategory, due_label, nest, updated_label};
 pub use ledger::Ledger;
-pub use site::SiteUrl;
+pub use site::{Deployment, SiteUrl};
 pub use start_time::StartTime;
 pub use week::{DayStatus, DaySummary, Week};
 pub use worklog::RemoteWorklog;

@@ -2,7 +2,8 @@
 
 **Status:** draft v1.0 · 2026-09-17
 **Owner:** ka.nawanop (sole user)
-**Target:** Jira Cloud (`*.atlassian.net`), native worklog dialog (no Tempo)
+**Target:** Jira Cloud (`*.atlassian.net`) and Jira Server / Data Center
+(on-prem, REST v2), native worklog dialog (no Tempo)
 
 ---
 
@@ -41,7 +42,6 @@ inaccurate logs, and the low-grade stress of knowing days are short.
   with `adjustEstimate=leave` and the field is never shown.
 - **Built-in holiday calendar.** Holidays are entered by hand per year in
   Settings (R16); no country calendar is bundled.
-- **Jira Server / Data Center.**
 
 ## 4. Persona
 
@@ -111,23 +111,40 @@ Ordered by priority.
 - Shown when no config exists, or when startup auth returns 401/403
   (prefilled, with "token rejected"). Network failure on startup does **not**
   open setup; main opens in offline mode with last state.
-- Fields (`↑`/`↓` order): Jira site, email, API token; buttons
+- Fields (`↑`/`↓` order): Jira site, Type, email / username, token; buttons
   `[ Test connection ] [ Save & start ] [ Quit ]`. Enter on a field tests,
   on a button activates. Tab does nothing.
 - **Site**: free-form URL, custom domains allowed. Rules: must be `https://`
   (typed without scheme → auto-prefixed; `http://` → red "must be https");
-  host `[a-z0-9.-]` with at least one dot, optional port; everything after
-  the host is stripped (`https://x.atlassian.net/browse/A-1` →
-  `https://x.atlassian.net`); trailing slash stripped. Hint line shows
-  `e.g. https://company.atlassian.net`.
-- **Email**: basic `x@y.z` check.
+  host `[a-z0-9.-]` with at least one dot, optional port. On
+  `*.atlassian.net` everything after the host is stripped
+  (`https://x.atlassian.net/browse/A-1` → `https://x.atlassian.net`). On any
+  other host a context path is kept up to the first Jira page segment
+  (`browse`, `secure`, `projects`, `rest`, …) or page name (`*.jspa`):
+  `https://corp.com/jira/browse/A-1` → `https://corp.com/jira`. Trailing slash
+  stripped. Hint line shows `e.g. company.atlassian.net · jira.corp.com ·
+  corp.com/jira`.
+- **Type**: `Jira Cloud | Server / Data Center` toggle (Enter / click flips,
+  walking the text fields skips it). Follows the site (`*.atlassian.net` →
+  Cloud, else Server, marked "(from site)") until flipped by hand; a saved
+  config keeps its own.
+- **Email / Username**: Cloud — basic `x@y.z` check. Server / DC — labelled
+  `Username`, any login name without spaces, or **empty** = the token is a
+  personal access token.
 - **Token**: masked with `•`; paste supported (bracketed paste); `Ctrl+U`
-  clears; never echoed or logged. Hint line links to
-  `id.atlassian.com/manage-profile/security/api-tokens`.
-- **Test connection**: background `GET <site>/rest/api/3/myself`. Result
-  line: `✓ signed in as <displayName>` or `✗ 401 unauthorized` /
-  `✗ site not found` / `✗ 404 — site reachable but not a Jira Cloud API,
-  check URL` / `✗ network`. Offending field turns red.
+  clears; never echoed or logged. Label and hint follow the type: Cloud
+  `API token` + `id.atlassian.com/manage-profile/security/api-tokens`;
+  Server with no username `PAT` + where to make one; Server with a username
+  `Password`.
+- **Auth on the wire**: Cloud — Basic `email:api_token`. Server / DC with no
+  username — `Authorization: Bearer <PAT>`; with a username — Basic
+  `username:password`.
+- **Test connection**: background `GET <site>/rest/api/{3|2}/myself` (3 on
+  Cloud, 2 on Server / DC). Result line: `✓ signed in as <displayName>` or
+  `✗ 401 unauthorized — <check email and API token | personal access token
+  rejected or expired | check username and password>` / `✗ site not found` /
+  `✗ 404 — …` (Cloud on a non-Atlassian host suggests switching Type) /
+  `✗ network`. Offending field turns red.
 - **Save & start**: runs the test if not yet green; saves only on `✓`. Writes
   `~/.config/jira-krub/config.toml` with mode `600`, then enters main and
   starts sync. **Quit** writes nothing.
@@ -327,7 +344,8 @@ Ordered by priority.
 - Each pending row → new: `POST …/worklog`, edited: `PUT …/worklog/{id}`,
   delete: `DELETE …/worklog/{id}`, all with `adjustEstimate=leave`; body =
   `timeSpentSeconds`, `started` = date + start_time in local tz, `comment`
-  = ADF, one paragraph per description line. Confirm shows
+  = ADF, one paragraph per description line (Server / DC: plain text, one
+  line per description line). Confirm shows
   `push 2 new · 1 edited · 1 delete (Xh)`.
 - Background thread; UI stays responsive; progress shown as `3/7`.
 - On success entry → `pushed` with worklog id. On failure entry → `failed`
@@ -475,7 +493,9 @@ and counts.
 
 Storage — `config.toml` gains sections; old flat keys still load:
 ```toml
-[connection]           # base_url, email, api_token
+[connection]           # base_url, deployment ("cloud" | "server"; absent =
+                       # from host), email (Cloud) | username (Server, absent
+                       # = PAT), api_token
 [global]               # hours_per_day, workdays, default_start_time,
                        # quick_stage, lookback_weeks, auto_watch
 [year.2026]            # hours_per_day (optional)
