@@ -279,8 +279,12 @@ server, once per deployment, and check method, path, query, auth header and
 body. A plain `http://localhost` / `http://127.0.0.1` site is accepted so a
 fake Jira can be used for manual runs.
 
-Releases: push a `v*` tag and `.github/workflows/release.yml` builds the four
-binaries and attaches them to the GitHub release the installer reads.
+Releases: bump `version` in `Cargo.toml` (a "Release x.y.z" commit) and merge
+it into `main`. `.github/workflows/release.yml` sees a version with no tag
+yet, builds the four binaries, and publishes the GitHub release the installer
+reads, creating the `vx.y.z` tag on that commit. A `v*` tag pushed by hand
+still releases too, but must match `Cargo.toml`; the workflow can also be
+re-run from the Actions tab (`workflow_dispatch`).
 
 ## License
 
