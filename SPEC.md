@@ -384,6 +384,13 @@ Ordered by priority.
   `pushed` entries take the remote start/duration/comment, and ones Jira no
   longer has are dropped. Rows with a pending edit/delete are left alone.
   Unknown remote worklogs are shown as pushed with no local entry.
+- A pushed row inside the sync window on an issue none of the three lists
+  covers (mine / watched / history) is checked on its own: `GET
+  …/issue/{key}/worklog` filtered to me and the window (404 / 403 = none of
+  mine; a network error leaves it unchecked). Its rows are then reconciled
+  like any other, so a row that isn't this account's — e.g. one carried over
+  from another account's state before 0.6.1 — disappears from the summary
+  and the totals. Costs nothing when every pushed row is already covered.
 - Sync never deletes pending entries or the watchlist.
 
 **R8. Config and auth**
@@ -478,6 +485,10 @@ or from Accounts → add / edit.
 *Accounts* = the saved Jira connections, from Settings → `Jira accounts…`
 or `A` on the main screen. One row per account, sorted by name: `●` marks
 the one in use, then name, `site · who`, `Cloud` / `Server / DC`.
+The cursor moves over the buttons too: `↓` past the last row lands on
+`[ Use ]`, `←`/`→` walk the buttons (and `→` from the list jumps to them),
+`↑` returns to the list, `Enter` presses the focused button — on the
+selected row — or, on the list, switches. Hotkeys work everywhere.
 `Enter` / double-click / `[ Use ]` switches (no retyping: each account keeps
 its own token), saving the config, reconnecting, and swapping to that
 account's own ledger (R3) before syncing; refused during a push. `a` /

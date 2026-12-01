@@ -106,9 +106,12 @@ account:
 │                                                                              │
 │  [ Use ]  [ + Add ]  [ Edit ]  [ Delete ]                                    │
 └──────────────────────────────────────────────────────────────────────────────┘
- Enter use · a add · e edit · d delete · ↑↓ move · Esc back
+ Enter use · a add · e edit · d delete · ↑↓←→ move · Esc back
 ```
 
+Move with the arrows: `↓` past the last account lands on the buttons,
+`←`/`→` pick one and `Enter` presses it for the selected account (`↑` goes
+back to the list); the hotkeys below do the same.
 `Enter` (or a double-click) switches to an account without retyping its
 token; `a` adds one through the connect form (tested before it is saved, then
 used); `e` edits one (renaming or new token) without switching to it; `d`
@@ -270,7 +273,9 @@ or `←→` pick the year; target override, days off). `↑↓` walk fields,
 - Push sends `POST` / `PUT` / `DELETE` per entry, keeps going after a failure
   and shows the Jira error inline on the row. Only the failed rows retry.
 - Rows are reconciled against Jira after every sync, so edits made in the web
-  UI show up too.
+  UI show up too. A logged row on an issue the sync didn't list is checked
+  against Jira on its own, so a row that isn't the current account's never
+  lingers in the summary.
 - Cloud and Server / DC differ on the wire, and the gateway follows the saved
   `deployment`:
 

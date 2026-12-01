@@ -1,4 +1,4 @@
-use super::model::{Action, Model};
+use super::model::{Action, Button, Model};
 use crate::domain::Deployment;
 use crate::tui::action::Action as Global;
 use crate::tui::app::App;
@@ -43,13 +43,15 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
         let place = truncate_to_width(&format!("{site} · {}", c.who()), where_w);
 
         let base = if using { theme::accent().add_modifier(Modifier::BOLD) } else { ratatui::style::Style::new() };
-        let style = if selected { base.add_modifier(Modifier::REVERSED) } else { base };
+        // The selected row stays marked while the cursor is on the buttons
+        // (they act on it), just not inverted.
+        let style = if selected && m.button.is_none() { base.add_modifier(Modifier::REVERSED) } else { base };
         let spans = vec![
             Span::styled(if selected { " ▶" } else { "  " }, theme::accent()),
             Span::styled(if using { "● " } else { "○ " }, if using { theme::good() } else { theme::dim() }),
             Span::styled(pad_to_width(&truncate_to_width(&a.name, name_w), name_w), style),
             Span::raw("  "),
-            Span::styled(pad_to_width(&place, where_w), if selected { style } else { theme::dim() }),
+            Span::styled(pad_to_width(&place, where_w), if selected && m.button.is_none() { style } else { theme::dim() }),
             Span::raw("  "),
             Span::styled(format!("{kind:<kind_w$}"), theme::dim()),
         ];
@@ -67,10 +69,9 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
     y += 1;
     if y < inner.y + inner.height {
         let mut x = inner.x + 2;
-        x += button(frame, x, y, "Use", false, Global::Accounts(Action::Switch), hits) + 2;
-        x += button(frame, x, y, "+ Add", false, Global::Accounts(Action::Add), hits) + 2;
-        x += button(frame, x, y, "Edit", false, Global::Accounts(Action::Edit), hits) + 2;
-        button(frame, x, y, "Delete", false, Global::Accounts(Action::Delete), hits);
+        for b in Button::ALL {
+            x += button(frame, x, y, b.label(), m.button == Some(b), Global::Accounts(b.action()), hits) + 2;
+        }
     }
     y += 2;
     if y < inner.y + inner.height {
@@ -78,12 +79,13 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
         frame.render_widget(Paragraph::new(Span::styled(format!("  {note}"), theme::dim())), Rect { x: inner.x, y, width: inner.width, height: 1 });
     }
 
+    let enter = if m.button.is_some() { "press" } else { "use" };
     vec![
-        Hint::new("Enter", "use", Global::Accounts(Action::Switch)),
+        Hint::new("Enter", enter, Global::Accounts(Action::Activate)),
         Hint::new("a", "add", Global::Accounts(Action::Add)),
         Hint::new("e", "edit", Global::Accounts(Action::Edit)),
         Hint::new("d", "delete", Global::Accounts(Action::Delete)),
-        Hint::new("↑↓", "move", Global::Accounts(Action::Down)),
+        Hint::new("↑↓←→", "move", Global::Accounts(Action::Down)),
         Hint::new("Esc", "back", Global::Accounts(Action::Back)),
     ]
 }

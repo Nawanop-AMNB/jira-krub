@@ -15,7 +15,7 @@ fn window() -> Window {
 }
 
 fn input() -> SyncInput {
-    SyncInput { jql: "assignee = currentUser()".into(), watchlist: Vec::new(), window: window() }
+    SyncInput { jql: "assignee = currentUser()".into(), watchlist: Vec::new(), window: window(), pushed: Vec::new() }
 }
 
 /// One issue whose search result embeds `total` worklogs, plus a per-issue

@@ -163,6 +163,7 @@ fn sync_output(mine: Vec<crate::domain::Issue>, worklogs: Vec<crate::domain::Rem
         history: Vec::new(),
         worklogs,
         window,
+        verified: Vec::new(),
     }
 }
 
@@ -257,4 +258,35 @@ fn the_watchlist_is_sent_with_the_sync() {
     super::test_support::settle(&mut h.app);
     let fetched: Vec<IssueKey> = h.gateway.calls().get_issue.clone();
     assert!(fetched.contains(&key("OPS-7")), "watched issues are fetched every sync: {fetched:?}");
+}
+
+/// The reported bug: a pushed row left over from another account (the
+/// single-account state before 0.6.1 was handed to the first account that
+/// opened it) sat on an issue this account's sync never lists, so it was
+/// never reconciled and kept showing in the Worklogs summary.
+#[test]
+fn a_pushed_row_on_an_issue_the_sync_does_not_list_is_checked_and_dropped_when_not_mine() {
+    let mut h = harness("sync-foreign-row", script_with_issues(Vec::new()));
+    let today = h.app.today;
+    let foreign = add(&mut h.app, "foreign", "OTHER-7", today, "someone else's", EntryState::Pushed { worklog_id: "w-other".into() });
+    let mine = add(&mut h.app, "mine", "KAN-1", today, "mine", EntryState::Pushed { worklog_id: "w-1".into() });
+    h.gateway.script().searches = [Ok(vec![issue("KAN-1")]), Ok(Vec::new())].into();
+    h.gateway.script().embedded.insert("KAN-1".into(), (vec![remote("w-1", "KAN-1", (today.year(), today.month(), today.day()), 3600)], 1));
+
+    h.app.start_sync();
+    super::test_support::settle(&mut h.app);
+
+    assert!(h.app.ledger.entry(&foreign).is_none(), "not this account's worklog: gone from history and totals");
+    assert!(h.app.ledger.entry(&mine).is_some(), "this account's own row stays");
+    assert!(h.gateway.calls().my_worklogs.iter().any(|(k, _, _)| k == &key("OTHER-7")), "checked against Jira, not guessed");
+}
+
+#[test]
+fn a_pushed_row_outside_the_window_is_not_touched() {
+    let mut h = harness("sync-old-row", script_with_issues(Vec::new()));
+    let long_ago = h.app.today - Days::new(400);
+    let old = add(&mut h.app, "old", "OTHER-8", long_ago, "t", EntryState::Pushed { worklog_id: "w-old".into() });
+    h.app.start_sync();
+    super::test_support::settle(&mut h.app);
+    assert!(h.app.ledger.entry(&old).is_some(), "only the synced window is checked");
 }

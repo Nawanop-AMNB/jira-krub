@@ -8,5 +8,7 @@ mod update;
 mod view;
 
 pub use model::{Action, Model};
+#[cfg(test)]
+pub use model::Button;
 pub use update::{keys, update};
 pub use view::view;

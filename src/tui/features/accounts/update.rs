@@ -1,4 +1,4 @@
-use super::model::{Action, Model};
+use super::model::{Action, Button, Model};
 use crate::tui::action::Action as Global;
 use crate::tui::app::{App, Screen};
 use crate::tui::features::connect;
@@ -11,7 +11,9 @@ pub fn keys(_m: &Model, key: &KeyEvent) -> Option<Global> {
     let a = match key.code {
         KeyCode::Up | KeyCode::Char('k') => Action::Up,
         KeyCode::Down | KeyCode::Char('j') => Action::Down,
-        KeyCode::Enter => Action::Switch,
+        KeyCode::Left | KeyCode::Char('h') => Action::Left,
+        KeyCode::Right | KeyCode::Char('l') => Action::Right,
+        KeyCode::Enter => Action::Activate,
         KeyCode::Char('a') => Action::Add,
         KeyCode::Char('e') => Action::Edit,
         KeyCode::Char('d') | KeyCode::Delete => Action::Delete,
@@ -38,21 +40,49 @@ fn selected_name(app: &App) -> Option<String> {
 pub fn update(app: &mut App, action: Action) {
     let count = app.config.as_ref().map(|c| c.accounts().len()).unwrap_or(0);
     match action {
+        // ↑ from the buttons returns to the list; ↓ past the last row
+        // walks onto the buttons.
         Action::Up => {
             if let Some(m) = model(app) {
-                m.selected = m.selected.saturating_sub(1);
+                if m.button.is_some() {
+                    m.button = None;
+                } else {
+                    m.selected = m.selected.saturating_sub(1);
+                }
             }
         }
         Action::Down => {
             if let Some(m) = model(app) {
-                m.selected = (m.selected + 1).min(count.saturating_sub(1));
+                if m.button.is_none() && m.selected + 1 >= count {
+                    m.button = Some(Button::Use);
+                } else if m.button.is_none() {
+                    m.selected += 1;
+                }
             }
+        }
+        Action::Left | Action::Right => {
+            if let Some(m) = model(app) {
+                let step: i32 = if action == Action::Left { -1 } else { 1 };
+                m.button = Some(match m.button {
+                    // From the list, → lands on the first button.
+                    None => Button::Use,
+                    Some(b) => {
+                        let i = Button::ALL.iter().position(|x| *x == b).unwrap_or(0) as i32;
+                        Button::ALL[(i + step).clamp(0, Button::ALL.len() as i32 - 1) as usize]
+                    }
+                });
+            }
+        }
+        Action::Activate => {
+            let next = model(app).and_then(|m| m.button).map(Button::action).unwrap_or(Action::Switch);
+            update(app, next);
         }
         Action::Select(i) => {
             if let Some(m) = model(app)
                 && i < count
             {
                 m.selected = i;
+                m.button = None;
             }
         }
         Action::Switch => switch(app),
