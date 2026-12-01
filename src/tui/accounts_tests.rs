@@ -195,3 +195,85 @@ fn switching_is_refused_while_a_push_runs() {
     acc(&mut h.app, accounts::Action::Switch);
     assert_eq!(in_use(&h.app), "corp");
 }
+
+// ---- the buttons take the cursor too ------------------------------------------
+
+fn focused_button(app: &App) -> Option<accounts::Button> {
+    match &app.screen {
+        Screen::Accounts(m) => m.button,
+        _ => None,
+    }
+}
+
+#[test]
+fn down_past_the_last_row_walks_onto_the_buttons_and_arrows_move_between_them() {
+    let mut h = harness("acct-buttons-walk", script_with_issues(Vec::new()));
+    h.app.dispatch(Action::OpenAccounts);
+    add_account(&mut h.app, "corp", "https://corp.atlassian.net", "me@corp.com");
+    select(&mut h.app, "acme");
+
+    press(&mut h.app, KeyCode::Down); // acme → corp
+    assert_eq!(focused_button(&h.app), None);
+    press(&mut h.app, KeyCode::Down); // past the last row
+    assert_eq!(focused_button(&h.app), Some(accounts::Button::Use));
+    press(&mut h.app, KeyCode::Right);
+    press(&mut h.app, KeyCode::Right);
+    assert_eq!(focused_button(&h.app), Some(accounts::Button::Edit));
+    press(&mut h.app, KeyCode::Right);
+    press(&mut h.app, KeyCode::Right);
+    assert_eq!(focused_button(&h.app), Some(accounts::Button::Delete), "stops at the last button");
+    press(&mut h.app, KeyCode::Left);
+    assert_eq!(focused_button(&h.app), Some(accounts::Button::Edit));
+    press(&mut h.app, KeyCode::Up);
+    assert_eq!(focused_button(&h.app), None, "↑ returns to the list, on the same row");
+    assert!(matches!(&h.app.screen, Screen::Accounts(m) if m.selected == 1));
+
+    let screen = render(&mut h.app).join("\n");
+    assert!(screen.contains("[ + Add ]"), "{screen}");
+}
+
+#[test]
+fn enter_presses_the_focused_button_on_the_selected_account() {
+    let mut h = harness("acct-buttons-enter", script_with_issues(Vec::new()));
+    h.app.dispatch(Action::OpenAccounts);
+    add_account(&mut h.app, "corp", "https://corp.atlassian.net", "me@corp.com");
+
+    // Edit on acme, reached by arrows only.
+    select(&mut h.app, "acme");
+    press(&mut h.app, KeyCode::Right); // list → [ Use ]
+    press(&mut h.app, KeyCode::Right); // [ + Add ]
+    press(&mut h.app, KeyCode::Right); // [ Edit ]
+    press(&mut h.app, KeyCode::Enter);
+    assert!(matches!(&h.app.screen, Screen::Connect(m) if m.target == connect::Target::Edit("acme".into())));
+    con(&mut h.app, connect::Action::Quit);
+
+    // [ + Add ] opens a blank form.
+    acc(&mut h.app, accounts::Action::Right);
+    acc(&mut h.app, accounts::Action::Right);
+    press(&mut h.app, KeyCode::Enter);
+    assert!(matches!(&h.app.screen, Screen::Connect(m) if m.target == connect::Target::Add));
+    con(&mut h.app, connect::Action::Quit);
+
+    // [ Use ] switches to the selected account.
+    select(&mut h.app, "acme");
+    acc(&mut h.app, accounts::Action::Right);
+    press(&mut h.app, KeyCode::Enter);
+    settle(&mut h.app);
+    assert_eq!(in_use(&h.app), "acme");
+}
+
+#[test]
+fn enter_on_the_delete_button_asks_first() {
+    let mut h = harness("acct-buttons-delete", script_with_issues(Vec::new()));
+    h.app.dispatch(Action::OpenAccounts);
+    add_account(&mut h.app, "corp", "https://corp.atlassian.net", "me@corp.com");
+    select(&mut h.app, "acme");
+    for _ in 0..4 {
+        press(&mut h.app, KeyCode::Right);
+    }
+    assert_eq!(focused_button(&h.app), Some(accounts::Button::Delete));
+    press(&mut h.app, KeyCode::Enter);
+    assert!(h.app.overlay.is_some(), "the confirm, not an instant delete");
+    press(&mut h.app, KeyCode::Char('n'));
+    assert_eq!(names(&h.app).len(), 2);
+}

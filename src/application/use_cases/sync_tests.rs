@@ -14,7 +14,7 @@ fn window() -> Window {
 }
 
 fn input(watchlist: &[&str]) -> SyncInput {
-    SyncInput { jql: "assignee = currentUser()".into(), watchlist: watchlist.iter().map(|k| key(k)).collect(), window: window() }
+    SyncInput { jql: "assignee = currentUser()".into(), watchlist: watchlist.iter().map(|k| key(k)).collect(), window: window(), pushed: Vec::new() }
 }
 
 fn keys(issues: &[crate::domain::Issue]) -> Vec<&str> {
@@ -273,4 +273,44 @@ fn missing_watchlist_issue_is_still_skipped_and_worklog_error_still_fails() {
     });
     let err = run_with(&gw2, &input(&["OPS-7"]), &mut |_| {}).unwrap_err();
     assert!(err.to_string().contains("boom"), "{err}");
+}
+
+// ---- pushed rows on issues no list covers ------------------------------------
+
+fn with_pushed(pushed: &[&str]) -> SyncInput {
+    SyncInput { pushed: pushed.iter().map(|k| key(k)).collect(), ..input(&[]) }
+}
+
+#[test]
+fn a_pushed_issue_no_list_covers_is_checked_on_its_own() {
+    let mut script = Script { searches: [Ok(vec![issue("KAN-1")]), Ok(Vec::new())].into(), ..Default::default() };
+    script.worklogs.insert("OLD-9".into(), vec![remote("w-9", "OLD-9", (2026, 9, 15), 1800)]);
+    let gw = FakeGateway::new(script);
+    let out = run(&gw, &with_pushed(&["KAN-1", "OLD-9"])).unwrap();
+    assert_eq!(out.verified, vec![key("OLD-9")], "KAN-1 is mine already: only OLD-9 needs a check");
+    assert!(out.worklogs.iter().any(|w| w.id == "w-9"));
+    assert_eq!(gw.calls().my_worklogs, vec![(key("OLD-9"), "acc-1".to_string(), Some(window()))]);
+}
+
+#[test]
+fn an_issue_this_account_cannot_see_has_none_of_my_worklogs() {
+    let gw = FakeGateway::new(Script { worklogs_error: Some(gateway_error(GatewayErrorKind::NotFound, "HTTP 404")), ..Default::default() });
+    let out = run(&gw, &with_pushed(&["OTHER-1"])).unwrap();
+    assert_eq!(out.verified, vec![key("OTHER-1")]);
+    assert!(out.worklogs.is_empty());
+}
+
+#[test]
+fn a_failed_check_leaves_the_issue_unverified_and_the_sync_still_succeeds() {
+    let gw = FakeGateway::new(Script { worklogs_error: Some(gateway_error(GatewayErrorKind::Network, "timeout")), ..Default::default() });
+    let out = run(&gw, &with_pushed(&["OTHER-1"])).unwrap();
+    assert!(out.verified.is_empty(), "unknown is not 'none of mine'");
+}
+
+#[test]
+fn nothing_pushed_means_no_extra_requests() {
+    let gw = FakeGateway::new(Script::default());
+    let out = run(&gw, &input(&[])).unwrap();
+    assert!(out.verified.is_empty());
+    assert!(gw.calls().my_worklogs.is_empty());
 }

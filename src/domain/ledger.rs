@@ -156,6 +156,14 @@ impl Ledger {
         });
     }
 
+    /// Issues with pushed rows dated `from..=to`, each once.
+    pub fn pushed_issues_between(&self, from: NaiveDate, to: NaiveDate) -> Vec<IssueKey> {
+        let mut keys: Vec<IssueKey> = self.entries.iter().filter(|e| e.is_pushed() && e.date >= from && e.date <= to).map(|e| e.issue_key.clone()).collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
     pub fn mark_pushed(&mut self, id: &EntryId, worklog_id: String) {
         self.update(id, |e| e.state = EntryState::Pushed { worklog_id });
     }

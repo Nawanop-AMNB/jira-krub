@@ -1,4 +1,4 @@
-use crate::application::ports::{EMBED_LIMIT, IssueWithWorklogs, JiraGateway, Window};
+use crate::application::ports::{EMBED_LIMIT, GatewayErrorKind, IssueWithWorklogs, JiraGateway, Window, classify};
 use crate::domain::{Issue, IssueKey, RemoteWorklog};
 use anyhow::Result;
 use std::collections::BTreeSet;
@@ -19,6 +19,11 @@ pub struct SyncInput {
     pub watchlist: Vec<IssueKey>,
     /// Days the UI wants worklogs for.
     pub window: Window,
+    /// Issues the local ledger has pushed rows on inside `window`. Any of
+    /// them the three lists don't cover is checked on its own, so a row that
+    /// isn't (or is no longer) mine can be reconciled away instead of being
+    /// kept forever — e.g. a row left over from another account.
+    pub pushed: Vec<IssueKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +41,10 @@ pub struct SyncOutput {
     /// worklogs only through `mine`.
     pub worklogs: Vec<RemoteWorklog>,
     pub window: Window,
+    /// `pushed` issues outside the three lists whose worklogs were checked
+    /// (their worklogs of mine are in `worklogs`; an issue I can't see counts
+    /// as having none). Reconcile treats them as covered.
+    pub verified: Vec<IssueKey>,
 }
 
 /// A partial result reported while a streamed sync is still running.
@@ -177,7 +186,42 @@ pub fn run_with(gateway: &dyn JiraGateway, input: &SyncInput, progress: &mut dyn
     worklogs.extend(watched_worklogs);
     worklogs.extend(history_worklogs);
 
-    Ok(SyncOutput { account_id: me.account_id, display_name: me.display_name, mine, watched, history, worklogs, window: *w })
+    // Pushed rows on issues none of the lists covered: ask each issue for my
+    // worklogs in the window. Normally none (the history search finds every
+    // issue I logged on in the window), so this costs nothing.
+    let listed: BTreeSet<&IssueKey> = mine.iter().chain(watched.iter()).chain(history.iter()).map(|i| &i.key).collect();
+    let unlisted: Vec<&IssueKey> = input.pushed.iter().filter(|k| !listed.contains(k)).collect::<BTreeSet<_>>().into_iter().collect();
+    let checks: Vec<(IssueKey, Option<Vec<RemoteWorklog>>)> = thread::scope(|scope| {
+        let handles: Vec<_> = unlisted
+            .into_iter()
+            .map(|key| {
+                let sem = &sem;
+                let account_id = me.account_id.as_str();
+                scope.spawn(move || {
+                    sem.acquire();
+                    let result = match gateway.my_worklogs(key, account_id, Some(w)) {
+                        Ok(list) => Some(list),
+                        // Gone, or not visible to this account: none of it is mine.
+                        Err(e) if matches!(classify(&e), GatewayErrorKind::NotFound | GatewayErrorKind::Unauthorized) => Some(Vec::new()),
+                        // Anything else (network, 5xx): unknown, leave the rows alone.
+                        Err(_) => None,
+                    };
+                    sem.release();
+                    (key.clone(), result)
+                })
+            })
+            .collect();
+        handles.into_iter().map(join_scoped).collect()
+    });
+    let mut verified = Vec::new();
+    for (key, result) in checks {
+        if let Some(list) = result {
+            worklogs.extend(list);
+            verified.push(key);
+        }
+    }
+
+    Ok(SyncOutput { account_id: me.account_id, display_name: me.display_name, mine, watched, history, worklogs, window: *w, verified })
 }
 
 /// One watchlist key: fetch the issue, then (only if it exists) its

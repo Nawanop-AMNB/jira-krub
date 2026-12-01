@@ -401,7 +401,9 @@ impl App {
         }
         self.remote.syncing = true;
         self.set_busy("syncing…");
-        let input = SyncInput { jql, watchlist: self.ledger.watchlist().to_vec(), window: self.fetch_window() };
+        let window = self.fetch_window();
+        let pushed = self.ledger.pushed_issues_between(window.from, window.to);
+        let input = SyncInput { jql, watchlist: self.ledger.watchlist().to_vec(), window, pushed };
         self.worker.spawn_streaming(move |tx| {
             let mut progress = |p: SyncProgress| {
                 let SyncProgress::Mine { account_id, display_name, mine } = p;
@@ -431,7 +433,7 @@ impl App {
                 self.remote.account_id = Some(out.account_id);
                 self.remote.display_name = out.display_name;
                 let covered: Vec<IssueKey> =
-                    out.mine.iter().chain(out.watched.iter()).chain(out.history.iter()).map(|i| i.key.clone()).collect();
+                    out.mine.iter().chain(out.watched.iter()).chain(out.history.iter()).map(|i| i.key.clone()).chain(out.verified.iter().cloned()).collect();
                 self.ledger.reconcile(&out.worklogs, &covered);
                 self.remote.mine = out.mine;
                 self.remote.watched = out.watched;
