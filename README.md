@@ -8,7 +8,8 @@ whole routine in one keyboard-driven screen: see which days are short, stage
 entries through the day, push them in one batch, and jump to the tickets
 assigned to you without opening a browser tab first.
 
-Single user, single Jira site, native worklogs (no Tempo). Spec: [SPEC.md](SPEC.md).
+Single user, single Jira site — Jira Cloud or self-hosted Jira Server / Data
+Center — native worklogs (no Tempo). Spec: [SPEC.md](SPEC.md).
 
 ## Install
 
@@ -32,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/Nawanop-AMNB/jira-krub/main/uninsta
 
 Removes the binary and the alias, keeps your config and state so a reinstall
 resumes where you were. Add `-s -- --purge` after `sh` to delete the config
-(including the API token) and the local state as well.
+(including the saved token or password) and the local state as well.
 
 ## First run
 
@@ -56,7 +57,32 @@ under a context path (`https://corp.com/jira`; a pasted
 `…/jira/browse/OPS-1` keeps `/jira`).
 
 `Test connection` calls `/myself`; `Save & start` writes the config and opens
-the main screen. `JIRA_API_TOKEN` in the environment overrides the saved token.
+the main screen. `JIRA_API_TOKEN` in the environment overrides the saved token
+(API token, PAT or password, whichever the sign-in uses).
+
+What ends up in `[connection]`:
+
+```toml
+# Jira Cloud
+base_url = "https://company.atlassian.net"
+deployment = "cloud"
+email = "you@company.com"
+api_token = "…"
+
+# Server / DC, personal access token (no username = PAT, sent as Bearer)
+base_url = "https://corp.com/jira"
+deployment = "server"
+api_token = "…"
+
+# Server / DC, username + password
+base_url = "https://jira.corp.com"
+deployment = "server"
+username = "jdoe"
+api_token = "…"     # the password
+```
+
+A config written before `deployment` existed still loads: the kind is taken
+from the host and `email` is read as the username.
 
 Files:
 
@@ -200,6 +226,16 @@ or `←→` pick the year; target override, days off). `↑↓` walk fields,
   and shows the Jira error inline on the row. Only the failed rows retry.
 - Rows are reconciled against Jira after every sync, so edits made in the web
   UI show up too.
+- Cloud and Server / DC differ on the wire, and the gateway follows the saved
+  `deployment`:
+
+  | | Jira Cloud | Server / Data Center |
+  |---|---|---|
+  | API | `/rest/api/3` | `/rest/api/2` |
+  | Search | `/search/jql`, paged by `nextPageToken` | `/search`, paged by `startAt` |
+  | "Me" / worklog author | `accountId` | user `key` (or `name`) |
+  | Worklog comment | ADF document | plain text |
+  | Auth | Basic `email:api_token` | Bearer PAT, or Basic `username:password` |
 
 ## Architecture
 
@@ -208,10 +244,12 @@ Clean architecture, feature-first TUI:
 ```
 src/domain/          pure rules, no IO: Entry, Ledger (entries + watchlist keys),
                      Week / DaySummary / WorkCalendar, Issue (+ due / updated
-                     labels), duration, StartTime, SiteUrl parsing.
+                     labels), duration, StartTime, SiteUrl parsing (+ context
+                     path) and Deployment (Cloud / Server).
 src/application/     ports (JiraGateway, StateStore, ConfigStore, UrlOpener),
                      Config, and use cases: sync, push, search, test_connection.
-src/infrastructure/  adapters: HttpJiraGateway (reqwest, REST v3), JsonStateStore,
+src/infrastructure/  adapters: HttpJiraGateway (reqwest; REST v3 on Cloud, v2 on
+                     Server / DC), JsonStateStore,
                      TomlConfigStore, SystemUrlOpener, Worker (threads + mpsc).
 src/tui/             ratatui shell: App (state + dispatch), Action enum,
                      HitRegistry (mouse hit-testing), widgets (TextInput, tab
@@ -229,14 +267,16 @@ network directly; it goes through the ports.
 ## Development
 
 ```bash
-cargo test                                  # ~270 tests: domain, adapters, TUI reducers
+cargo test                                  # ~400 tests: domain, adapters, TUI reducers
 cargo clippy --all-targets -- -D warnings
 cargo run --release
 ```
 
 TUI tests drive a real `App` against a fake gateway and render into a test
 backend, so key bindings, layout and mouse hit-testing are covered without a
-terminal. A plain `http://localhost` / `http://127.0.0.1` site is accepted so a
+terminal. Gateway tests run each request against a throwaway loopback HTTP
+server, once per deployment, and check method, path, query, auth header and
+body. A plain `http://localhost` / `http://127.0.0.1` site is accepted so a
 fake Jira can be used for manual runs.
 
 Releases: push a `v*` tag and `.github/workflows/release.yml` builds the four
