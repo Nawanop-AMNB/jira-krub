@@ -65,9 +65,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macos-latest follows GitHub's current Apple Silicon image, so a
+        # retired pinned image (macos-14 was) can't silently cancel a release.
+        # The Intel binary is cross-compiled there, as it was on macos-14.
         include:
-          - { os: macos-14,      target: aarch64-apple-darwin }
-          - { os: macos-14,      target: x86_64-apple-darwin }
+          - { os: macos-latest,  target: aarch64-apple-darwin }
+          - { os: macos-latest,  target: x86_64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, cross: true }
     steps:
