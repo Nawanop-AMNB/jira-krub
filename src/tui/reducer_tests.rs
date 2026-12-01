@@ -8,7 +8,7 @@
 use super::action::Action;
 use super::app::{App, Overlay, Screen};
 use super::features::day::rows::prepare_rows;
-use super::features::{connect, day, entry_form, settings, week};
+use super::features::{accounts, connect, day, entry_form, settings, week};
 use super::test_support::{Harness, go_worklog, harness, script_with_issues};
 use crate::application::test_support::{issue, key};
 use crate::domain::{EntryId, StartTime};
@@ -341,7 +341,7 @@ fn discarding_dirty_settings_leaves_the_config_unchanged() {
 
 // ---- settings → connect (R16) ---------------------------------------------
 
-/// Walk from the Hours row down to `Jira connection…`.
+/// Walk from the Hours row down to `Jira accounts…`.
 fn focus_connection_row(app: &mut App) {
     for _ in 0..6 {
         settings_action(app, settings::Action::Down);
@@ -350,25 +350,29 @@ fn focus_connection_row(app: &mut App) {
 }
 
 #[test]
-fn the_connection_row_opens_connect_marked_as_coming_from_settings() {
+fn the_connection_row_opens_accounts_marked_as_coming_from_settings() {
     let mut h = harness("connect-from-settings", script_with_issues(Vec::new()));
     h.app.dispatch(Action::OpenSettings);
     focus_connection_row(&mut h.app);
     settings_action(&mut h.app, settings::Action::Activate);
     match &h.app.screen {
-        Screen::Connect(m) => assert!(m.from_settings),
-        _ => panic!("expected the connect screen"),
+        Screen::Accounts(m) => assert!(m.from_settings),
+        _ => panic!("expected the accounts screen"),
     }
 }
 
 #[test]
-fn quitting_connect_opened_from_settings_returns_to_settings() {
+fn leaving_accounts_or_connect_opened_from_settings_returns_to_settings() {
     let mut h = harness("connect-back-to-settings", script_with_issues(Vec::new()));
     h.app.dispatch(Action::OpenSettings);
     focus_connection_row(&mut h.app);
     settings_action(&mut h.app, settings::Action::Activate);
+    h.app.dispatch(Action::Accounts(accounts::Action::Edit));
+    assert!(matches!(h.app.screen, Screen::Connect(_)));
     h.app.dispatch(Action::Connect(connect::Action::Quit));
-    assert!(matches!(h.app.screen, Screen::Settings(_)), "Esc returns to Settings, not main");
+    assert!(matches!(h.app.screen, Screen::Accounts(_)), "Esc on the form returns to Accounts");
+    h.app.dispatch(Action::Accounts(accounts::Action::Back));
+    assert!(matches!(h.app.screen, Screen::Settings(_)), "Esc on Accounts returns to Settings, not main");
 }
 
 // ---- entry form popup (R5) ------------------------------------------------

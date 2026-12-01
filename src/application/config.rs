@@ -87,9 +87,39 @@ impl YearSettings {
     }
 }
 
+/// A saved Jira connection, by the name the user gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub credentials: Credentials,
+}
+
+/// A name for a new account from its site: the first host label that says
+/// something (`acme.atlassian.net` → `acme`, `jira.corp.com` → `corp`),
+/// suffixed `-2`, `-3`, … while `taken` says it is in use.
+pub fn default_account_name(site: &SiteUrl, taken: impl Fn(&str) -> bool) -> String {
+    let base = site
+        .host()
+        .split('.')
+        .find(|l| !matches!(*l, "jira" | "www" | "atlassian" | "net" | "com"))
+        .filter(|l| !l.is_empty())
+        .unwrap_or("jira")
+        .to_string();
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base}-{n}")).find(|n| !taken(n)).unwrap_or(base)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    /// Name of the account in use, whose connection is `credentials`.
+    pub account: String,
+    /// The account in use.
     pub credentials: Credentials,
+    /// The other saved accounts (not in use), switched to from the Accounts
+    /// screen without typing their tokens again.
+    pub others: Vec<Account>,
     pub global: GlobalSettings,
     pub years: BTreeMap<i32, YearSettings>,
     /// Advanced: override the "work for me" JQL (file only, no UI).
@@ -101,7 +131,69 @@ pub const DEFAULT_JQL: &str =
 
 impl Config {
     pub fn with_defaults(credentials: Credentials) -> Self {
-        Self { credentials, global: GlobalSettings::default(), years: BTreeMap::new(), jql: None }
+        let account = default_account_name(&credentials.site, |_| false);
+        Self { account, credentials, others: Vec::new(), global: GlobalSettings::default(), years: BTreeMap::new(), jql: None }
+    }
+
+    // ---- accounts ------------------------------------------------------
+
+    /// Every saved account, the one in use included, sorted by name.
+    pub fn accounts(&self) -> Vec<Account> {
+        let mut all: Vec<Account> = std::iter::once(Account { name: self.account.clone(), credentials: self.credentials.clone() })
+            .chain(self.others.iter().cloned())
+            .collect();
+        all.sort_by_key(|a| a.name.to_lowercase());
+        all
+    }
+
+    /// Whether `name` (case-insensitive) belongs to a saved account other
+    /// than `except`.
+    pub fn name_taken(&self, name: &str, except: Option<&str>) -> bool {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let is_except = |n: &str| except.is_some_and(|e| same(e, n));
+        std::iter::once(self.account.as_str())
+            .chain(self.others.iter().map(|a| a.name.as_str()))
+            .any(|n| same(n, name) && !is_except(n))
+    }
+
+    /// A free default name for a new account on `site`.
+    pub fn new_account_name(&self, site: &SiteUrl) -> String {
+        default_account_name(site, |n| self.name_taken(n, None))
+    }
+
+    /// Start using the saved account `name`; the one in use joins `others`.
+    /// False when there is no such saved account (or it is already in use).
+    pub fn switch_to(&mut self, name: &str) -> bool {
+        let Some(i) = self.others.iter().position(|a| a.name == name) else { return false };
+        let next = self.others.remove(i);
+        let prev = Account { name: std::mem::replace(&mut self.account, next.name), credentials: std::mem::replace(&mut self.credentials, next.credentials) };
+        self.others.push(prev);
+        true
+    }
+
+    /// Save a new account and start using it.
+    pub fn add_and_use(&mut self, name: String, credentials: Credentials) {
+        let prev = Account { name: std::mem::replace(&mut self.account, name), credentials: std::mem::replace(&mut self.credentials, credentials) };
+        self.others.push(prev);
+    }
+
+    /// Replace the saved account `old_name` (in use or not) with `name` /
+    /// `credentials`, keeping which one is in use.
+    pub fn update_account(&mut self, old_name: &str, name: String, credentials: Credentials) {
+        if self.account == old_name {
+            self.account = name;
+            self.credentials = credentials;
+        } else if let Some(a) = self.others.iter_mut().find(|a| a.name == old_name) {
+            *a = Account { name, credentials };
+        }
+    }
+
+    /// Forget a saved account. The one in use can't be removed (switch
+    /// first); its local state stays in the state file either way.
+    pub fn remove_account(&mut self, name: &str) -> bool {
+        let before = self.others.len();
+        self.others.retain(|a| a.name != name);
+        self.others.len() != before
     }
     pub fn jql(&self) -> &str {
         self.jql.as_deref().unwrap_or(DEFAULT_JQL)

@@ -1,4 +1,4 @@
-use super::model::{Action, Focus, Login, Model, TestState};
+use super::model::{Action, Focus, Login, Model, Target, TestState};
 use crate::tui::action::Action as Global;
 use crate::tui::app::App;
 use crate::tui::hit::{HitArea, HitRegistry};
@@ -13,8 +13,13 @@ use ratatui::widgets::{Block, Paragraph};
 const TOKEN_URL: &str = "id.atlassian.com/manage-profile/security/api-tokens";
 
 pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitRegistry) -> Vec<Hint> {
-    let area = centered(74.min(body.width), 16.min(body.height), body);
-    let block = Block::bordered().title(" jira-krub · connect ").border_style(theme::accent());
+    let area = centered(74.min(body.width), 17.min(body.height), body);
+    let title = match &m.target {
+        Target::Add => " jira-krub · add account ".to_string(),
+        Target::Edit(n) => format!(" jira-krub · edit account · {n} "),
+        Target::Current => " jira-krub · connect ".to_string(),
+    };
+    let block = Block::bordered().title(title).border_style(theme::accent());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -27,6 +32,15 @@ pub fn view(frame: &mut Frame, app: &App, m: &Model, body: Rect, hits: &mut HitR
     }
 
     let ed = m.editing;
+    // What an empty name becomes: the current name, or one from the site.
+    let name_placeholder = match (&m.target, app.config.as_ref(), crate::domain::SiteUrl::parse(m.site.text())) {
+        (Target::Edit(n), _, _) => format!("{n} (unchanged)"),
+        (Target::Current, Some(c), _) => format!("{} (unchanged)", c.account),
+        (_, Some(c), Ok(site)) => format!("{} (from site)", c.new_account_name(&site)),
+        (_, None, Ok(site)) => format!("{} (from site)", crate::application::config::default_account_name(&site, |_| false)),
+        (_, _, Err(_)) => "named after the site".to_string(),
+    };
+    y = field(frame, hits, inner, y, "Account", &m.name, (m.focus == Focus::Name, ed), Focus::Name, false, &name_placeholder, m.name_err.as_deref());
     y = field(frame, hits, inner, y, "Jira site", &m.site, (m.focus == Focus::Site, ed), Focus::Site, false, "https://company.atlassian.net", m.site_err.as_deref());
     hint_line(frame, inner, y, "e.g. company.atlassian.net · jira.corp.com · corp.com/jira");
     y += 1;

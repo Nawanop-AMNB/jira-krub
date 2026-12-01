@@ -178,13 +178,14 @@ fn draw_global(frame: &mut Frame, app: &App, m: &Model, inner: Rect, mut y: u16,
 
     // connection link + current target, dim
     let cf = f == GlobalField::Connection;
-    let text = "Jira connection…";
+    let text = "Jira accounts…";
     let style = if cf { theme::accent().add_modifier(Modifier::BOLD | Modifier::REVERSED) } else { theme::accent() };
     let rect = Rect { x: inner.x + PAD, y, width: text.chars().count() as u16, height: 1 };
     frame.render_widget(Paragraph::new(Span::styled(text, style)), rect);
     hits.click(rect, Global::Settings(Action::FocusGlobal(GlobalField::Connection)));
     if let Some(c) = &app.config {
-        let who = format!("{} · {}", c.credentials.site, c.credentials.who());
+        let others = if c.others.is_empty() { String::new() } else { format!("  (+{} saved)", c.others.len()) };
+        let who = format!("{} · {} · {}{others}", c.account, c.credentials.site, c.credentials.who());
         let x = value_x(inner) + 1;
         frame.render_widget(Paragraph::new(Span::styled(who, theme::dim())), Rect { x, y, width: (inner.x + inner.width).saturating_sub(x + PAD), height: 1 });
     }

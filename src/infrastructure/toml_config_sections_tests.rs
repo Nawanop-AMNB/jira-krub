@@ -242,3 +242,52 @@ fn an_unknown_deployment_fails_the_load() {
     let err = load_raw(&dir, "[connection]\nbase_url = \"https://jira.corp.com\"\ndeployment = \"mainframe\"\napi_token = \"tok\"\n").unwrap_err();
     assert!(format!("{err:#}").contains("mainframe"), "{err:#}");
 }
+
+// ---- several saved accounts ---------------------------------------------------
+
+fn creds(site: &str, user: &str, token: &str) -> Credentials {
+    let site = SiteUrl::parse(site).unwrap();
+    let deployment = site.likely_deployment();
+    Credentials { site, deployment, username: user.into(), api_token: token.into(), account_id: None }
+}
+
+#[test]
+fn saved_accounts_round_trip_with_the_one_in_use_under_connection() {
+    if env_token_is_set() {
+        return;
+    }
+    let dir = TempDir::new("accounts");
+    let path = dir.file("config.toml");
+    let mut cfg = Config::with_defaults(creds("acme.atlassian.net", "me@acme.com", "t1"));
+    cfg.add_and_use("onprem".into(), Credentials { account_id: Some("JIRAUSER1".into()), ..creds("https://jira.corp.com", "", "pat") });
+    let store = TomlConfigStore::at(path.clone());
+    store.save(&cfg).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[connection]\nname = \"onprem\""), "{text}");
+    assert!(text.contains("[accounts.acme]"), "{text}");
+    let back = store.load().unwrap().expect("loads");
+    assert_eq!(back, cfg);
+    assert_eq!(back.accounts().iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["acme", "onprem"]);
+}
+
+#[test]
+fn a_config_without_names_gets_one_from_its_site() {
+    if env_token_is_set() {
+        return;
+    }
+    let dir = TempDir::new("no-name");
+    let cfg = load(&dir, "").unwrap().expect("loads");
+    assert_eq!(cfg.account, "acme", "acme.atlassian.net → acme");
+    assert!(cfg.others.is_empty());
+}
+
+#[test]
+fn an_incomplete_saved_account_is_skipped() {
+    if env_token_is_set() {
+        return;
+    }
+    let dir = TempDir::new("incomplete");
+    let cfg = load(&dir, "[accounts.half]\nbase_url = \"https://jira.corp.com\"\n").unwrap().expect("loads");
+    assert!(cfg.others.is_empty(), "no token: nothing to switch to");
+}

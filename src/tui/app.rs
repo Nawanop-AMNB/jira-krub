@@ -1,6 +1,6 @@
 use super::action::{Action, PushScope};
 use super::deps::Deps;
-use super::features::{connect, day, day_off, entry_form, push, settings, tasks, week};
+use super::features::{accounts, connect, day, day_off, entry_form, push, settings, tasks, week};
 use super::hit::HitRegistry;
 use super::msg::{Msg, SyncError};
 use crate::application::ports::{GatewayErrorKind, Window};
@@ -58,6 +58,7 @@ impl RemoteCache {
 
 pub enum Screen {
     Connect(connect::Model),
+    Accounts(accounts::Model),
     Settings(settings::Model),
     Week(week::Model),
     Tasks(tasks::Model),
@@ -140,7 +141,7 @@ impl App {
         let screen = if gateway.is_some() {
             Screen::Tasks(tasks::Model::new())
         } else {
-            Screen::Connect(connect::Model::new(config.as_ref().map(|c| &c.credentials), None))
+            Screen::Connect(connect::Model::current(config.as_ref(), None))
         };
         let mut app = Self {
             deps,
@@ -222,6 +223,25 @@ impl App {
         }
     }
 
+    /// Save `config` and start using it: write it, reconnect when the
+    /// account in use (or its credentials) changed, swap to that account's
+    /// own ledger, and sync. Returns whether this switched away from another
+    /// account (not on first setup, not for edits that keep the account).
+    pub fn apply_config(&mut self, config: Config) -> Result<bool, String> {
+        self.deps.config_store.save(&config).map_err(|e| format!("could not save config: {e}"))?;
+        let reconnect = self.gateway.is_none() || self.config.as_ref().map(|c| &c.credentials) != Some(&config.credentials);
+        if reconnect {
+            self.gateway = Some((self.deps.gateway_factory)(&config.credentials).map_err(|e| format!("gateway: {e}"))?);
+        }
+        let had_profile = self.profile.is_some();
+        self.config = Some(config);
+        let switched = self.switch_profile() && had_profile;
+        if reconnect {
+            self.start_sync();
+        }
+        Ok(switched)
+    }
+
     /// Point the app at the connection in `self.config`. When that is a
     /// different site or account, the current ledger is saved under the old
     /// one, the new one's ledger is loaded, everything fetched for the old
@@ -265,7 +285,15 @@ impl App {
 
     pub fn go_connect(&mut self, banner: Option<String>) {
         self.overlay = None;
-        self.screen = Screen::Connect(connect::Model::new(self.config.as_ref().map(|c| &c.credentials), banner));
+        self.screen = Screen::Connect(connect::Model::current(self.config.as_ref(), banner));
+    }
+    /// The saved accounts, on the one in use. Without any config yet there
+    /// is nothing to list: the Connect screen instead.
+    pub fn go_accounts(&mut self, from_settings: bool) {
+        self.overlay = None;
+        let Some(cfg) = &self.config else { return self.go_connect(None) };
+        let selected = cfg.accounts().iter().position(|a| a.name == cfg.account).unwrap_or(0);
+        self.screen = Screen::Accounts(accounts::Model::new(selected, from_settings));
     }
     pub fn go_settings(&mut self) {
         self.overlay = None;
@@ -335,7 +363,7 @@ impl App {
         match &self.screen {
             Screen::Week(m) => m.week,
             Screen::Day(m) => Week::containing(m.date),
-            Screen::Connect(_) | Screen::Settings(_) | Screen::Tasks(_) => Week::containing(self.today),
+            Screen::Connect(_) | Screen::Accounts(_) | Screen::Settings(_) | Screen::Tasks(_) => Week::containing(self.today),
         }
     }
 
@@ -465,6 +493,7 @@ impl App {
             Some(Overlay::DayOff(_)) => day_off::keys(&key),
             None => match &self.screen {
                 Screen::Connect(m) => connect::keys(m, &key),
+                Screen::Accounts(m) => accounts::keys(m, &key),
                 Screen::Settings(m) => settings::keys(m, &key),
                 Screen::Week(m) => week::keys(m, &key),
                 Screen::Tasks(m) => tasks::keys(m, &key),
@@ -485,7 +514,7 @@ impl App {
                 Screen::Connect(_) => Some(Action::Connect(connect::Action::Paste(text))),
                 Screen::Settings(_) => Some(Action::Settings(settings::Action::Paste(text))),
                 Screen::Day(_) => Some(Action::Day(day::Action::Paste(text))),
-                Screen::Week(_) | Screen::Tasks(_) => None,
+                Screen::Week(_) | Screen::Tasks(_) | Screen::Accounts(_) => None,
             },
         };
         if let Some(a) = action {
@@ -549,6 +578,7 @@ impl App {
             }
             Action::Refresh => self.start_sync(),
             Action::OpenSettings => self.go_settings(),
+            Action::OpenAccounts => self.go_accounts(false),
             Action::SwitchMainTab => {
                 let next = match self.main_tab {
                     MainTab::Worklog => MainTab::Tasks,
@@ -570,6 +600,7 @@ impl App {
             Action::PushRequest(scope) => push::request(self, scope),
             Action::PushConfirmed(scope) => push::confirmed(self, scope),
             Action::Connect(a) => connect::update(self, a),
+            Action::Accounts(a) => accounts::update(self, a),
             Action::Settings(a) => settings::update(self, a),
             Action::Week(a) => week::update(self, a),
             Action::Tasks(a) => tasks::update(self, a),
